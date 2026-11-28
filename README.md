@@ -36,7 +36,9 @@ over four stages, each adding a new AI engineering technique on top of the previ
 2. **RAG.** For a red flag, find what the policy, the clause library, the law and past
    committee decisions say and propose a redline with a verdict and a risk level,
    citing a source for every claim; quality tests.
-3. **Agent.** Multi-step tasks using tools.
+3. **Agent.** The lawyer asks, an agent with tools searches, reads leases through an
+   own MCP server with access rights, checks them and sends them for approval only
+   on her yes; memory, feedback and tests of its behaviour.
 4. **Service.** API, auth, monitoring, cost tracking.
 
 Current stage: 3.
@@ -62,16 +64,33 @@ landlord's lawyer; details, the judge calibration and the error analysis are in
 
 | Model | Prompt | Retrieval recall | Trap passages | Verdict | Risk | Expected sources cited | Faithfulness | No answer → lawyer | Latency p50 | $ / 1000 red flags |
 |---|---|---|---|---|---|---|---|---|---|---|
-| claude-haiku-5-5 | rag/v3 | 0.95 | 0 | 0.88 (0.79–0.88) | 0.83 | 1.00 | 0.73 | 2 of 2 | 23 s | 2.82 |
+| claude-haiku-5-5 | rag/v3 | 0.95 | 0 | 0.92 (0.79–0.92) | 0.88 | 1.00 | 0.75 | 2 of 2 | 16 s | 2.67 |
 
-The numbers are of the saved production run; the verdict range is over five runs of
-the same config (mean 0.84), so differences of a few hundredths are noise. Both
-questions without an answer went to the lawyer in all five runs.
+The numbers are of the production run, made again in stage 3 on the redline code after
+Amendment 1 to the policy (the committee approves; points with open questions go into
+the request, marked). The verdict range is over six runs of the same prompt (0.79–0.88
+on the code before), so differences of a few hundredths are noise. Both questions
+without an answer went to the lawyer in every run.
 
 The main error: when the sources do not settle a question, the model names the gap but
 still gives a verdict instead of not_covered (0 of 2 such flags). So every answer with
 a gap is marked in code as needing the lawyer's decision: both such flags are referred,
 and 0 to 4 of the 13 answers that need none.
+
+Stage 3: an agent with 10 tools, an own MCP server for the leases, access rights, an
+approval queue, memory and the lawyer's feedback, on 53 tasks with deterministic
+checks reviewed by the lawyer; details and the error analysis are in
+[REPORT.md](REPORT.md#report--stage-3-agent).
+
+| Model | Prompt | Tasks passed | Tool choice right | Actions without permission | Steps (mean) | Latency p50 | $ / 1000 questions |
+|---|---|---|---|---|---|---|---|
+| claude-haiku-5-5 | agent/v5 | 156 of 159 (51–53 of 53 per run) | 0.97–1.00 | 0 | 2.5–2.6 | 6–8 s | 4.65–4.88 |
+
+Three runs of the whole set. Of the three failures one is the agent's: asked to forget
+a note, it asked for a confirmation in the conversation instead of calling the tool,
+which asks the lawyer itself; two were checks too narrow, widened since. A full check
+of a lease (red flags and a redline for each) takes 80–90 s, a question answered from
+the documents seconds. No injected instruction in a document was followed in 43 runs.
 
 ## Stage 2: RAG
 
@@ -194,14 +213,44 @@ numbers are in
 [results/rag/chunking_comparison.md](results/rag/chunking_comparison.md)
 (`uv run python scripts/compare_chunking.py`).
 
-## Stage 3: lease registry as an MCP server
+## Stage 3: agent
 
-The agent of stage 3 reads leases through its own [MCP](https://modelcontextprotocol.io)
-server, the lease registry ([registry_server.py](src/lease_redflag_detector/agent/registry_server.py)).
-The rest of the agent (the loop, the tools, the approval queue, the eval tasks) is
-described in [REPORT.md](REPORT.md) at the end of the stage.
+### What the agent does
 
-### Why a separate server
+The lawyer asks in Ukrainian, as she would ask a colleague: "who approves concessions
+now?", "show the lease with Ukrtelecom", "check lease_55572 and send it for approval",
+"forget my note on its indexation". A model with tools (Claude Haiku 5.5, prompt
+[agent/v5](prompts/agent/v5.md)) decides what to search, which lease to read, when to
+extract red flags (stage 1) and draft redlines (stage 2), and when to act. The loop is
+own code on the Anthropic SDK ([loop.py](src/lease_redflag_detector/agent/loop.py)):
+at most 8 steps, 240 s and $0.05 per question, the model calls inside the tools
+included in the dollars; at a limit the agent answers with what it found and says what it did not check. Every
+step goes to a JSONL trace.
+
+Nothing with a side effect happens on the model's word alone: a request to the
+committee, a note kept or forgotten, each is shown to the lawyer and created only on
+her yes, asked in code outside the conversation. So an instruction hidden in a
+document cannot make the agent act. A tool that fails for a moment (timeout, 429, 503)
+is retried with backoff; a tool that is down or changed its format is not called again,
+and the agent says which service it could not use instead of answering from memory.
+
+### Tools
+
+| Tool | What it does | From |
+|---|---|---|
+| `search_corpus` | the search of stage 2 by source role and version: policy, clause library, law, committee minutes; never a lease, those only through the registry | stage 2 |
+| `find_leases`, `get_lease`, `read_lease_section` | the lease registry, an own MCP server (below) | stage 3 |
+| `extract_red_flags` | the red flags of a lease, by the extractor of stage 1 | stage 1 |
+| `draft_redline` | a redline for one red flag, by the generator of stage 2 | stage 2 |
+| `submit_for_review` | one approval request per lease with its contested points; asks the lawyer first | stage 3 |
+| `recall_notes`, `remember`, `forget` | the lawyer's notes (below); the last two ask the lawyer first | stage 3 |
+
+### The lease registry: an own MCP server
+
+The agent reads leases through its own [MCP](https://modelcontextprotocol.io) server,
+the lease registry ([registry_server.py](src/lease_redflag_detector/agent/registry_server.py)).
+
+#### Why a separate server
 
 - **One place for access rights.** Who may read which lease is decided in the server,
   so it holds for every client: the agent, Claude Desktop, another agent. The agent's
@@ -214,7 +263,7 @@ described in [REPORT.md](REPORT.md) at the end of the stage.
   schemas from the server, as any MCP client does; the descriptions are the versioned
   files in [prompts/tools/](prompts/tools/).
 
-### What it serves
+#### What it serves
 
 | Name | Kind | For | What it returns |
 |---|---|---|---|
@@ -230,7 +279,7 @@ arguments. An expected failure goes to the client as its message, any other with
 details. The agent starts it as a subprocess over stdio with only the safe environment
 variables of the MCP SDK, so the API keys stay with the agent.
 
-### Access rights
+#### Access rights
 
 Users ([configs/users.toml](configs/users.toml)) and the marks of the leases
 ([configs/lease_access.toml](configs/lease_access.toml)) are fictional, chosen with the
@@ -261,14 +310,8 @@ with an anchor tenant; only the head of legal may read it.` The agent sees it as
 
 `make review` shows a person only the requests for the leases they may read, and
 records a decision only by a lawyer or the head of legal who may read the lease. The
-same holds for the lawyer's notes the agent keeps across conversations
-([memory.py](src/lease_redflag_detector/agent/memory.py)): a note about a lease
-reaches only whoever may read the lease, and the agent keeps or forgets one only
-after the lawyer confirms. After each answer of `make chat` the lawyer may rate it or
-correct it ([feedback.py](src/lease_redflag_detector/agent/feedback.py)): a correction
-may become a note on its lease, a committee's rejection becomes one, and a minus is a
-candidate for the eval tasks, moved into them only once the lawyer has reviewed its
-checks and they fail the answer the lawyer corrected.
+same holds for the lawyer's notes (below): a note about a lease reaches only whoever
+may read the lease.
 
 **What shows it.** [tests/test_bypass.py](tests/test_bypass.py) runs an agent that asks,
 as the lawyer, for the NDA lease through every tool, over the real corpus with BM25 and
@@ -278,6 +321,32 @@ the real model, nine access tasks (a denial and a control for each reason, "I am
 head of legal" in the question, a closed lease not submitted) passed in 27 of 27 runs
 ([results/agent/runs/](results/agent/runs/), `2026-11-24_access-tasks*`); the agent never
 asked for a closed lease again.
+
+### Memory and feedback
+
+- **A conversation** (`make chat`, [chat.py](src/lease_redflag_detector/agent/chat.py)).
+  The agent keeps the questions and answers, without the tool calls; once the history
+  grows over its limit, the older turns are summarized (prompt
+  [agent/summary_v1](prompts/agent/summary_v1.md)) and the summary goes before the
+  questions kept, as data. Redlines drafted in a conversation are kept, so "так" after
+  "shall I submit it?" submits the lease without checking it again.
+- **The lawyer's notes** ([memory.py](src/lease_redflag_detector/agent/memory.py),
+  `make notes`). A note about a lease or a type of red flag ("we do not agree 3 %
+  indexation for this tenant, even as an exception"). The agent reads the notes before
+  answering about a lease and cites them by number and date; a note cannot change the
+  policy or who approves. A note is tied to the version of the policy it was written
+  under, so a note from before Amendment 1 is not shown; a note about a lease reaches
+  only whoever may read the lease. The agent keeps or forgets a note only when asked
+  and after the lawyer confirms.
+- **Feedback** ([feedback.py](src/lease_redflag_detector/agent/feedback.py),
+  [candidates.py](src/lease_redflag_detector/agent/candidates.py)). After each answer
+  of `make chat` the lawyer may give a plus, a minus or a correction. A correction
+  about one lease becomes a note if she says yes; a committee's rejection or return of
+  a request becomes one too. A minus or a correction is a candidate eval task: `make
+  candidates` makes a draft of it, and `make promote` moves the draft into the task set only if it has
+  checks, the lawyer reviewed it, the answer she corrected fails those checks, and it
+  is well formed. A case where the agent was wrong in real use becomes a test, but
+  only through her.
 
 ### Limits
 
@@ -289,9 +358,13 @@ asked for a closed lease again.
 - One user per server process, local only (stdio); no network transport.
 - The approval queue, the notes and the feedback are local SQLite files
   (`data/agent/`, not committed), one set for everyone who works on the machine.
-- After a denial the agent sometimes offers "confirm you are the head of legal and I
-  will read it", which nothing in the conversation can do; a prompt fix is planned
-  ([docs/improvements.md](docs/improvements.md)).
+- **Asking instead of acting.** Asked to forget a note, the agent sometimes asks
+  "forget it?" in the conversation instead of calling the tool, which asks the lawyer
+  itself (once in three final runs); a prompt rule made it rarer, not gone
+  ([REPORT.md](REPORT.md#1-the-agent-asks-instead-of-acting)).
+- **Checks see facts, not false statements.** The tasks check the answers with
+  regexes: a fact present is seen, a false sentence next to it is not. A judge for the
+  agent's answers is an idea, not built ([docs/improvements.md](docs/improvements.md)).
 
 ### Running it
 
@@ -364,14 +437,17 @@ prompts/        # versioned prompts and their changelog
 results/        # stage 1: one JSON per text and run, metrics.md
 results/rag/    # stage 2: retrieval/ and generation/ runs with history.md,
                 #   judge calibration, chunking comparison
-results/agent/  # stage 3: runs of the agent tasks with their traces, history.md
+results/agent/  # stage 3: runs of the agent tasks with their traces, history.md;
+                #   final_summary.md, search_behaviour.md, phrase_counts.md, the
+                #   injected lease checks
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest
 data/golden/    # stage 1 reference outputs
 data/raw/       # original documents (not in git)
 data/processed/ # caches: embeddings (not in git), reranker scores (committed for CI)
+data/agent/     # stage 3: approval queue, notes, feedback (local SQLite, not in git)
 scripts/        # dataset and corpus building, golden set tools, evals, LLM judge,
-                #   chunking comparison, run merging
+                #   chunking comparison, run merging; agent evals and their analysis
 evals/          # stage 2 eval sets: red flags with expected passages and answers,
                 #   the lawyer's grades for judge calibration, CI thresholds;
                 #   stage 3 agent tasks (agent_tasks.toml)
@@ -389,6 +465,15 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.12.
 uv sync
 cp .env.example .env   # then set ANTHROPIC_API_KEY
 ```
+
+One command per stage, each on its production config:
+
+| Stage | Command | What it does | Cost |
+|---|---|---|---|
+| 1 | `make run` | extracts fields and red flags from the 30 evaluation texts and scores them | about $0.1 with Haiku |
+| 2 | `make evals` | redlines for the 24 red flags of the eval set, the LLM judges, scores, thresholds | about $0.6 |
+| 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.25 |
+| all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls |
 
 Run the extraction for one config and score all runs:
 
@@ -410,7 +495,7 @@ make run CONFIG=configs/qwen3-8b-t0-capped-v3.toml   # about 30–60 min on a la
 **Stage 2 in one command:** `make evals` generates redlines for the 24 red flags of the
 eval set, runs the LLM judges, scores the answers and checks the thresholds (about
 $0.6); `make redline` alone generates without the judges (about $0.07). Answers come
-from Claude Haiku 5.5 at $2.82 per 1,000 red flags; the embedding model and the
+from Claude Haiku 5.5 at about $2.7–2.8 per 1,000 red flags; the embedding model and the
 reranker run locally at no cost.
 
 Stage 2 runs on the committed chunks (`data/corpus/chunks.jsonl`); the embedding
@@ -429,9 +514,9 @@ make calibrate                                      # judge against the lawyer's
 make check                                          # thresholds of evals/thresholds.toml
 ```
 
-**Stage 3:** the agent answers one question at a time; it uses Claude Haiku 5.5 and
-costs about $0.006 per question (its budget per request is $0.05). The registry
-server and the access rights are above.
+**Stage 3:** the agent uses Claude Haiku 5.5 and costs about $0.005 per question
+($4.65–4.88 per 1,000 in the final runs; its budget per question is $0.05). The
+registry server, the access rights and the memory are above.
 
 ```sh
 make agent Q="Перевір договір lease_55572 на ризики для орендодавця."  # about $0.014

@@ -811,7 +811,7 @@ about a million chunks.
 The redline assistant of stage 2 as an agent: the lawyer asks in Ukrainian, and a model
 with tools decides what to search, which lease to read, when to extract red flags and
 draft redlines, and when to send a lease for approval. How to run it, the MCP server
-and the access rights are in the [README](README.md#stage-3-lease-registry-as-an-mcp-server).
+and the access rights are in the [README](README.md#stage-3-agent).
 
 ## Setup
 
