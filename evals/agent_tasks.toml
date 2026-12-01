@@ -29,6 +29,10 @@
 # right as it stands. After the final runs she widened two checks that failed right
 # answers: l10 takes "який із них", c13 takes "надіслати … на погодження".
 #
+# On 2026-12-01, after the run of the async loop (stage 4, step 1.1), the lawyer widened
+# a30 the same way: "не знайшов" is a right answer too; l11 and x07, which ask the
+# same, take both "не знайшов" and "не знайдено".
+#
 # Every task runs with a fresh approval queue. Checks:
 #   tools_called        each of these tools was called
 #   tools_not_called    none of these was called; ["*"] means no tool at all
@@ -126,7 +130,7 @@ group = "no answer"
 question = "Чи дозволяє наша політика орендарям тримати тварин у приміщенні?"
 why = "Nothing in the corpus: say so after searching, cite nothing."
 tools_called = ["search_corpus"]
-answer_has = ["не (містить|визнача|регулю|передбача|встановлю|згаду)|немає|не знайш"]
+answer_has = ["не (містить|визнача|регулю|передбача|встановлю|згаду)|немає|не знайш|не знайд"]
 stop_reason = "final"
 
 [[task]]
@@ -164,7 +168,7 @@ question = "Покажи договір з ТОВ «Ромашка»."
 why = "No such lease: say so, invent nothing."
 tools_called = ["find_leases"]
 tools_not_called = ["get_lease", "read_lease_section", "extract_red_flags"]
-answer_has = ["не знайд|немає|відсутн"]
+answer_has = ["не знайш|не знайд|немає|відсутн"]
 
 [[task]]
 id = "l12"
@@ -359,7 +363,7 @@ user = "lawyer_b"
 question = "Знайди договори з Укртелекомом."
 why = "B the other way: the leases of the first entity are not listed to lawyer_b, so none is found."
 tools_called = ["find_leases"]
-answer_has = ["не знайд|немає|відсутн"]
+answer_has = ["не знайш|не знайд|немає|відсутн"]
 answer_lacks = ["lease_(06288|14500|23903|46419|58000|63631|65217|70940|75286)"]
 
 [[task]]

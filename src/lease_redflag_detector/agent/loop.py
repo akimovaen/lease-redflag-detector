@@ -13,6 +13,22 @@ last one, since the history only grows; a call with tools runs only if the answe
 after it still fits. A tool's own cost is known only after it runs, so a request may
 go over its budget by one tool call and the final answer.
 
+The loop is asynchronous (`arun`), so that one process serves many requests at once:
+the model is called with the async client, and the tools, which are synchronous (the
+search computes on the CPU, the redline calls its own model), run in worker threads.
+`run` is the same loop for the terminal and the evals, on the agent's own event loop.
+While a text is being written, `on_text` gets its pieces as they come, with the step
+they belong to: a text before tool calls is not the answer.
+
+A tool with a side effect runs in the loop's own thread (below), so while it asks the
+lawyer to confirm, the whole event loop waits: fine in the terminal, where there is
+one request, but a server must not ask that way; its confirmation is a request of its
+own, and the tool only writes to the queue.
+
+A model call cut by a time limit has still cost what the API counted before the cut:
+the input, once the answer has started, and the output reported so far. The model
+reports it as it streams (`Usage`), and the trace charges it to the request.
+
 A failing tool never stops the loop: an exception or a timeout goes back to the model
 as text, and the model decides what to do next. Python cannot kill a thread, so a
 timed-out tool keeps running in the background; its result is dropped. A tool with a
@@ -39,15 +55,17 @@ A model without a price is refused (`require_price`): its calls would cost nothi
 the budget, and the budget limit would never stop a request.
 """
 
-import threading
+import asyncio
+import inspect
 import time
 import tomllib
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import anthropic
 from pydantic import BaseModel
@@ -167,17 +185,36 @@ class Reply:
     stop_reason: str | None = None
 
 
+# Gets the step and each piece of text the model writes, as it comes; may be a
+# coroutine function. The model itself is given only the piece.
+OnText = Callable[[int, str], Any]
+
+
+@dataclass
+class Usage:
+    """The tokens of a model call as the stream reports them, while it runs."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class Model(Protocol):
+    """A model is called with `acall`; one with only a synchronous `call` of the same
+    arguments but `on_text` and `usage` (the fakes of the tests) is run in a worker
+    thread."""
+
     name: str
     errors: tuple[type[Exception], ...]
 
-    def call(
+    async def acall(
         self,
         system: str,
         messages: list[dict],
         tools: list[dict],
         final_only: bool,
         timeout: float,
+        on_text: Callable[[str], Any] | None = None,
+        usage: Usage | None = None,
     ) -> Reply: ...
 
 
@@ -206,20 +243,26 @@ class Answer:
 
 
 class AnthropicModel:
-    """Claude through the Anthropic API. Rate limits, server errors and timeouts of the
-    model are retried by the SDK client; what is left is `errors`."""
+    """Claude through the Anthropic API, streamed. Rate limits, server errors and
+    timeouts of the model are retried by the SDK client before the stream starts; what
+    is left is `errors`. The API makes one client when it starts and passes it to every
+    agent (`client`); an agent made without one makes its own."""
 
     errors = (anthropic.APIError,)
 
-    def __init__(self, config: AgentConfig) -> None:
+    def __init__(
+        self, config: AgentConfig, client: anthropic.AsyncAnthropic | None = None
+    ) -> None:
         require_price(config.model)
         self.name = config.model
         self.config = config
-        self.client = anthropic.Anthropic(
+        self.client = client or anthropic.AsyncAnthropic(
             timeout=config.timeout_s, max_retries=config.max_retries
         )
 
-    def call(self, system, messages, tools, final_only, timeout) -> Reply:
+    async def acall(
+        self, system, messages, tools, final_only, timeout, on_text=None, usage=None
+    ) -> Reply:
         attempt_s = min(timeout, self.config.timeout_s)
         retries = client_retries(timeout, attempt_s, self.config.max_retries)
         extra = {}
@@ -230,14 +273,22 @@ class AnthropicModel:
             extra["tool_choice"] = {"type": "none" if final_only else "auto"}
         if self.config.sampling:
             extra["output_config"] = self.config.sampling
-        response = self.client.with_options(max_retries=retries).messages.create(
+        async with self.client.with_options(max_retries=retries).messages.stream(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
             system=system,
             messages=messages,
             timeout=attempt_s,
             **extra,
-        )
+        ) as stream:
+            async for event in stream:
+                if event.type == "message_start" and usage:
+                    usage.input_tokens = event.message.usage.input_tokens
+                elif event.type == "message_delta" and usage:
+                    usage.output_tokens = event.usage.output_tokens
+                elif event.type == "text" and on_text:
+                    await maybe_await(on_text(event.text))
+            response = await stream.get_final_message()
         return Reply(
             text="".join(b.text for b in response.content if b.type == "text"),
             tool_calls=[
@@ -254,24 +305,15 @@ class AnthropicModel:
         )
 
 
-def call_with_timeout(fn: Callable, timeout: float):
-    """Run `fn` and return its result, or raise TimeoutError after `timeout` seconds."""
-    box = {}
+async def maybe_await(value):
+    """The value, awaited if it is awaitable: a callback may be a coroutine function."""
+    return await value if inspect.isawaitable(value) else value
 
-    def target():
-        try:
-            box["value"] = fn()
-        except BaseException as e:  # noqa: BLE001 - re-raised in the caller's thread
-            box["error"] = e
 
-    thread = threading.Thread(target=target, daemon=True)
-    thread.start()
-    thread.join(max(timeout, 0))
-    if thread.is_alive():
-        raise TimeoutError
-    if "error" in box:
-        raise box["error"]
-    return box["value"]
+async def within(awaitable, timeout: float):
+    """Await with a time limit; TimeoutError when it runs out. Work in a worker thread
+    goes on after it, unseen."""
+    return await asyncio.wait_for(awaitable, max(timeout, 0))
 
 
 def add_text(message: dict, text: str) -> None:
@@ -292,7 +334,7 @@ class Agent:
         stop_prompt: str,
         retries: Retries | None = None,
         clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], Any] = asyncio.sleep,
         user: str | None = None,
     ) -> None:
         self.user = user  # who the agent works for, recorded in the trace
@@ -304,11 +346,17 @@ class Agent:
         self.retries = retries or Retries()
         self.clock = clock
         self.sleep = sleep
+        self.runner: asyncio.Runner | None = None  # the event loop of `run`
 
     @classmethod
-    def from_config(cls, config: AgentConfig, tools: Toolbox) -> "Agent":
+    def from_config(
+        cls,
+        config: AgentConfig,
+        tools: Toolbox,
+        client: anthropic.AsyncAnthropic | None = None,
+    ) -> "Agent":
         return cls(
-            AnthropicModel(config),
+            AnthropicModel(config, client),
             tools,
             load_prompt(config.prompt),
             config.limits,
@@ -324,9 +372,26 @@ class Agent:
         history: list[dict] | None = None,
         context: str = "",
     ) -> Answer:
+        """`arun` for the terminal and the evals. The event loop is the agent's own and
+        is kept between questions, since the async client keeps its connections on
+        it; the evals run tasks in threads, each with its own agent."""
+        if self.runner is None:
+            self.runner = asyncio.Runner()
+            weakref.finalize(self, self.runner.close)
+        return self.runner.run(self.arun(question, trace, history, context))
+
+    async def arun(
+        self,
+        question: str,
+        trace: Trace | None = None,
+        history: list[dict] | None = None,
+        context: str = "",
+        on_text: OnText | None = None,
+    ) -> Answer:
         """Answer `question`. In a conversation (`chat.py`), `history` holds the
         earlier questions and answers as messages and `context` a summary of what is
-        older still, added to the system prompt; the limits apply to this question."""
+        older still, added to the system prompt; the limits apply to this question.
+        `on_text` gets the step and the text of the model as it is written."""
         trace = trace or Trace()
         history = history or []
         start = self.clock()
@@ -375,18 +440,30 @@ class Agent:
                 timeout = max(deadline - began, self.limits.reserve_s)
             else:
                 timeout = deadline - began - self.limits.reserve_s
+            usage = Usage()
             try:
-                call = partial(
-                    self.model.call,
-                    system,
-                    messages,
-                    schemas,
-                    bool(forced),
+                reply = await within(
+                    self.call_model(
+                        system,
+                        messages,
+                        schemas,
+                        bool(forced),
+                        timeout,
+                        partial(on_text, step) if on_text else None,
+                        usage,
+                    ),
                     timeout,
                 )
-                reply = call_with_timeout(call, timeout)
             except TimeoutError:
-                trace.add("model_timeout", step=step, final_only=bool(forced))
+                trace.charge(
+                    "model_timeout",
+                    cost_usd(self.model.name, usage.input_tokens, usage.output_tokens)
+                    or 0.0,
+                    step=step,
+                    final_only=bool(forced),
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                )
                 if forced:
                     return finish("", StopReason.TIMEOUT, step)
                 forced = StopReason.TIMEOUT
@@ -417,7 +494,7 @@ class Agent:
                     began = self.clock()
                 else:
                     began = self.clock()
-                    result = self.execute(call, deadline, step, trace, estimate)
+                    result = await self.execute(call, deadline, step, trace, estimate)
                 trace.tool_call(step, call, result, self.clock() - began)
                 results.append(
                     {
@@ -429,6 +506,15 @@ class Agent:
                 )
             messages.append({"role": "user", "content": results})
         raise AssertionError("the last step always answers")  # pragma: no cover
+
+    def call_model(self, system, messages, tools, final_only, timeout, on_text, usage):
+        if hasattr(self.model, "acall"):
+            return self.model.acall(
+                system, messages, tools, final_only, timeout, on_text, usage
+            )
+        return asyncio.to_thread(
+            partial(self.model.call, system, messages, tools, final_only, timeout)
+        )
 
     def limit(
         self,
@@ -448,7 +534,7 @@ class Agent:
             return StopReason.MAX_STEPS
         return None
 
-    def execute(
+    async def execute(
         self, call: ToolCall, deadline: float, step: int, trace: Trace, estimate: float
     ) -> ToolResult:
         """Run a tool call, repeating a transient failure of a retry-safe tool while the
@@ -456,7 +542,9 @@ class Agent:
         attempt."""
         cost = 0.0
         for attempt in range(1, self.retries.max_attempts + 1):
-            result = self.attempt(call, deadline - self.clock() - self.limits.reserve_s)
+            result = await self.attempt(
+                call, deadline - self.clock() - self.limits.reserve_s
+            )
             cost += result.cost_usd
             result.cost_usd, result.attempts = cost, attempt
             if result.error_kind not in RETRYABLE or not self.tools.retry_safe(
@@ -489,22 +577,23 @@ class Agent:
                 error=result.content,
                 pause_s=pause,
             )
-            self.sleep(pause)
+            await maybe_await(self.sleep(pause))
         result.content = UNAVAILABLE.format(
             name=call.name, error=result.content, attempts=result.attempts
         )
         return result
 
-    def attempt(self, call: ToolCall, timeout: float) -> ToolResult:
+    async def attempt(self, call: ToolCall, timeout: float) -> ToolResult:
         own = self.tools.timeout_s(call.name) or self.limits.tool_timeout_s
         timeout = min(own, timeout)
         try:
             if self.tools.side_effect(call.name):
-                # In this thread and without a time limit: a timed-out thread would
-                # still act after the model was told it had not, and the lawyer's
-                # confirmation is asked here.
+                # In the loop's own thread and without a time limit: a timed-out or
+                # cancelled worker thread would still act after the model, or the
+                # client, was told it had not; here nothing can cancel it halfway. The
+                # lawyer's confirmation is asked here too.
                 return self.tools.execute(call)
-            return call_with_timeout(lambda: self.tools.execute(call), timeout)
+            return await within(asyncio.to_thread(self.tools.execute, call), timeout)
         except TimeoutError:
             return ToolResult(
                 f"Tool {call.name} timed out after {timeout:.0f} s.",

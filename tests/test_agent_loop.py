@@ -1,6 +1,9 @@
+import asyncio
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import anthropic
 import pytest
 
 from lease_redflag_detector.agent.loop import (
@@ -14,6 +17,7 @@ from lease_redflag_detector.agent.loop import (
     StopReason,
     ToolCall,
     ToolResult,
+    Usage,
     client_retries,
 )
 from lease_redflag_detector.agent.trace import Trace
@@ -280,3 +284,139 @@ def test_the_trace_records_who_asked():
     model = ScriptedModel([final()])
     answer = Agent(model, Tools(), "system", Limits(), STOP, user="litigator").run("?")
     assert answer.trace.events[0]["user"] == "litigator"
+
+
+class AsyncModel:
+    """A model with `acall`, as the API runs it: it waits without blocking the loop and
+    writes its answer in pieces."""
+
+    name = "fake"
+    errors = ()
+
+    def __init__(self, seconds=0.0, hang_until_final=False):
+        self.seconds = seconds
+        self.hang_until_final = hang_until_final
+
+    async def acall(
+        self, system, messages, tools, final_only, timeout, on_text=None, usage=None
+    ):
+        if usage:  # the stream has started: the input is counted
+            usage.input_tokens = 1000
+        if self.hang_until_final and not final_only:
+            await asyncio.sleep(10)
+        await asyncio.sleep(self.seconds)
+        for piece in ("Від", "повідь."):
+            if on_text:
+                on_text(piece)
+        return final()
+
+
+def test_requests_run_at_once_without_blocking_each_other():
+    async def twenty():
+        agents = [agent(AsyncModel(seconds=0.5)) for _ in range(20)]
+        began = time.monotonic()
+        answers = await asyncio.gather(*(a.arun("питання") for a in agents))
+        return answers, time.monotonic() - began
+
+    answers, seconds = asyncio.run(twenty())
+    assert all(a.stop_reason == StopReason.FINAL for a in answers)
+    assert seconds < 2  # one after another, 20 × 0.5 s would take 10 s
+
+
+def test_the_text_comes_in_pieces_as_it_is_written():
+    pieces = []
+    answer = asyncio.run(
+        agent(AsyncModel()).arun("питання", on_text=lambda *p: pieces.append(p))
+    )
+    assert pieces == [(1, "Від"), (1, "повідь.")] and answer.text == "Відповідь."
+
+
+def test_an_async_model_cut_by_the_time_limit_leaves_the_reserve_and_is_charged():
+    model = AsyncModel(hang_until_final=True)
+    model.name = "claude-haiku-5-5"
+    answer = asyncio.run(
+        agent(model, request_timeout_s=0.5, reserve_s=0.2).arun("питання")
+    )
+    assert answer.stop_reason == StopReason.TIMEOUT and answer.text == "Відповідь."
+    cut = next(e for e in answer.trace.events if e["kind"] == "model_timeout")
+    # The input of the cut call is paid for and counts toward the budget.
+    assert cut["input_tokens"] == 1000 and cut["cost_usd"] > 0
+    assert answer.cost_usd >= cut["cost_usd"]
+
+
+class FakeStream:
+    def __init__(self, pieces, message):
+        self.pieces, self.message = pieces, message
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def __aiter__(self):
+        usage = self.message.usage
+        yield SimpleNamespace(
+            type="message_start",
+            message=SimpleNamespace(
+                usage=SimpleNamespace(input_tokens=usage.input_tokens)
+            ),
+        )
+        for piece in self.pieces:
+            yield SimpleNamespace(type="text", text=piece)
+        yield SimpleNamespace(
+            type="message_delta",
+            usage=SimpleNamespace(output_tokens=usage.output_tokens),
+        )
+
+    async def get_final_message(self):
+        return self.message
+
+
+class FakeClient:
+    """The async Anthropic client, as far as `AnthropicModel` uses it."""
+
+    def __init__(self, stream):
+        self.stream_ = stream
+        self.sent = {}
+        self.messages = self
+
+    def with_options(self, **options):
+        return self
+
+    def stream(self, **kwargs):
+        self.sent = kwargs
+        return self.stream_
+
+
+def test_the_anthropic_model_streams_the_text_and_returns_the_reply():
+    message = anthropic.types.Message.model_validate(
+        {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [
+                {"type": "text", "text": "Шукаю."},
+                {"type": "tool_use", "id": "t1", "name": "search", "input": {"q": 1}},
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+    )
+    client = FakeClient(FakeStream(["Шу", "каю."], message))
+    config = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml")
+    pieces, usage = [], Usage()
+
+    async def call():
+        model = AnthropicModel(config, client)
+        return await model.acall(
+            "s", [], [{"name": "search"}], False, 60, pieces.append, usage
+        )
+
+    reply = asyncio.run(call())
+    assert pieces == ["Шу", "каю."]
+    assert (usage.input_tokens, usage.output_tokens) == (10, 5)
+    assert reply.text == "Шукаю." and reply.tool_calls[0].args == {"q": 1}
+    assert (reply.input_tokens, reply.output_tokens) == (10, 5)
+    assert client.sent["tool_choice"] == {"type": "auto"}

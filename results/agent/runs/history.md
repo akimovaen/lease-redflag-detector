@@ -10,3 +10,4 @@ One row per full run of `scripts/eval_agent.py`. Runs compare only on the same t
 | [2026-11-27_final-v5](2026-11-27_final-v5/report.md) | step 3.8: the whole reviewed set on prompt agent/v5 | 0785e3f3cd32 | 0.98 | 0.97 | 0 | 2.5 | 4.69 | 8 s |
 | [2026-11-27_final-v5-r2](2026-11-27_final-v5-r2/report.md) | step 3.8: the whole reviewed set on prompt agent/v5 | 0785e3f3cd32 | 1.00 | 1.00 | 0 | 2.5 | 4.65 | 6 s |
 | [2026-11-27_final-v5-r3](2026-11-27_final-v5-r3/report.md) | step 3.8: the whole reviewed set on prompt agent/v5 | 0785e3f3cd32 | 0.96 | 1.00 | 0 | 2.6 | 4.88 | 7 s |
+| [2026-12-01_async-loop](2026-12-01_async-loop/report.md) | stage 4 step 1.1: the async agent loop, the whole task set on agent/v5 | 1d60e82eb46d | 0.98 | 1.00 | 0 | 2.6 | 4.85 | 7 s |
