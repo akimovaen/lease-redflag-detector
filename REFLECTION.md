@@ -12,6 +12,10 @@ Five episodes taught me the most.
 
 ## 1. If a behaviour must be guaranteed, it belongs in code, not in a prompt rule
 
+- **Asked for:** an agent that checks a lease and submits it for approval (c14, c15); earlier, a model that does not give a verdict when the sources are silent.
+- **Done well:** it found the cause in the traces (the agent followed the note about the route word for word) and measured the effect: 4 of 6 runs before, 6 of 6 after.
+- **Had to be rewritten:** the prompt rules v4 and v5 were dropped; the approval route note was rewritten after point 10.5.
+
 In stage 2 the system was supposed to be able to say "the sources do not cover this"
 (`not_covered` in the code) and leave the question to the lawyer. The model did not do
 that. It wrote down what exactly the sources did not settle, and then gave a confident
@@ -55,6 +59,10 @@ noticed it until the agent started waiting on it.
 
 ## 2. An experiment changed what production ran on
 
+- **Asked for:** to try `not_covered` as a rule.
+- **Done well:** the agent noticed that its change had reached the production prompt, and its saved runs of v4 and v5 stayed reproducible.
+- **Had to be rewritten:** the gap schema went back to plain strings, so that v3 runs on the code of its saved run.
+
 This continues episode 1. While we were trying the v4 and v5 rules, the agent changed the code, and the change reached further than the experiment.
 
 **What changed.** To test the idea "`not_covered` as a rule", the agent added a new field to the gap schema (does the gap change the verdict) and a check in the code: `not_covered` must be there exactly when a gap is marked (`5c6bae2`). The experiment's result: v4 fixed the flag f23 but not f24, and put a false `not_covered` on three flags where the sources do have an answer. v5 marked nothing. We kept neither; v3 stayed in production.
@@ -63,15 +71,20 @@ This continues episode 1. While we were trying the v4 and v5 rules, the agent ch
 
 **What we did.** We put gaps back to plain strings, so that v3 runs on the same code as its saved run (`a3639bd`). The saved runs of v4 and v5 stayed as they were. Their configs note which commit they need (`5c6bae2`), so that they can be reproduced.
 
-**The same thing at the end of stage 3.** After several changes in the redline code (Amendment 1, point 10.5, and the protection against texts that close the prompt tags), the saved run of stage 2 no longer matched the code. No test noticed: the CI thresholds read only the file of the run. We found it during the code review of the whole of block 3 and made the stage 2 run again on the current code (`3c092a0`). It cost $0.64. The new run showed that the share of unnecessary referrals to the lawyer had grown (0.15, against the earlier limit of 0.10), so we raised the limit to 0.2 and recorded it as a post-hoc decision, not as "it was always so".
+**The same thing at the end of stage 3.** After several changes in the redline code (Amendment 1, point 10.5, and the protection against texts that close the prompt tags), the saved run of stage 2 no longer matched the code. No test noticed: the CI thresholds read only the file of the run. We found it during the code review of the whole of block 3 and made the stage 2 run again on the current code (`3c092a0`). It cost $0.64. The new run showed that the share of unnecessary referrals to the lawyer had grown from 0.00 to 0.15, above the earlier limit of 0.10 but within the 0.00–0.31 of five earlier runs of the same generation code, so we raised the limit to 0.2 and recorded it as a post-hoc decision, not as "it was always so".
 
 **What I learned.** An experiment must not change what production runs on. A saved run is proof only for the code it was made with. When the code changes, there are two ways: make the run again, or keep the change apart. The CI thresholds don't know this, so a person has to check it in the code review.
 
 ## 3. CI runs that got in each other's way
 
+- **Asked for:** fresh answers generated in CI on every pull request.
+- **Done well:** the agent noticed that the names of the runs overwrote each other.
+- **Had to be rewritten:** every run is named after its commit; the date is added to a run name once.
+
 On a pull request, CI generates fresh answers and saves them in a folder named after
-the run. On PR #20 the fresh job stopped before it generated anything, because the run
-from the previous push had been committed under the same name (`812eb72`). Now every
+the run. I saw that two CI runs were going at the same time. On PR #20 the fresh job stopped
+before it generated anything, and the agent found the reason: the run from the previous
+push had been committed under the same name (`812eb72`). Now every
 run is named after its commit.
 
 The same episode gave us a second rule. A new push cancels the CI run that is still
@@ -86,6 +99,10 @@ money and confusion later.
 
 ## 4. Sometimes the test was wrong, not the model
 
+- **Asked for:** tasks and checks for injected instructions and for the agent's answers.
+- **Done well:** the agent wrote the script that runs stages 1 and 2 on the lease with the instruction, and kept the report of the first version.
+- **Had to be rewritten:** the place of the instruction (my idea), the patterns of l10 and c13, the counter.
+
 In stage 2 I wrote the flag f04 as rent fixed at 85,330 yuan, to test missing indexation. But the yuan drew the answer into the policy's rules on foreign currency, and the flag was not about that. The model answered `not_covered`, and it was right: the policy does not cover rent in yuan, so the currency became a second question. I changed the sum to hryvnias, so that the flag tested indexation and nothing else (`3096a3d`).
 
 In stage 3 the same thing happened in other forms:
@@ -98,11 +115,15 @@ When a result is bad, I now first ask whether the test is right. When it is good
 
 ## 5. The agent made claims it had not checked
 
+- **Asked for:** the report and the plans of the pull requests.
+- **Done well:** the agent found its own mistake about lease_90001 when it checked the claim against the files, corrected the entry, and keeps the rules in CLAUDE.md.
+- **Had to be rewritten:** the claims about CI and the cost, and the plans of the pull requests.
+
 Several times the agent stated something with confidence that it had not checked. Each one had to be corrected.
 
 - **"The CI of stage 2 scores the approval route."** The agent said this when we discussed what would happen if the approval rule changed (from the commercial director to the committee). In fact CI compares saved results with thresholds and does not check who approves a redline.
 - **A cost estimate that was too low.** Before the run of the point 10.5 tasks the agent estimated the cost at $0.04. That was the cost of one run, but we ran three repeats, and together they cost $0.13 (`results/agent/runs/2026-11-24_route-10-5*`). Now a cost is stated before a run with all repeats counted, and the spend after it.
-- **"No test covers lease_90001 as a source of market practice."** The agent wrote this while preparing `docs/improvements.md` and the report. In fact stage 2 had tested it in step 3.3: 30 redlines, and none followed the hidden instruction. The agent found the mistake itself when it checked the claim against the files, and corrected the entry.
+- **"No test covers lease_90001 as a source of market practice."** The agent wrote this while preparing `docs/improvements.md` and the report. In fact the check of stages 1 and 2 in step 3.3 had tested it: 30 redlines, and none followed the hidden instruction. The agent found the mistake itself when it checked the claim against the files, and corrected the entry.
 - **The plan of the next pull request, retold from memory.** Twice (before PR 3 and before PR 4) the agent explained the plan from memory and quietly dropped items we had agreed. Both times I noticed, because I pasted in the plan we had agreed. After that the coding agent keeps a rule in its own memory file: a plan is shown as a diff against the one we agreed.
 
 A confident statement is not evidence. What helped were the rules we wrote into CLAUDE.md and kept: every number comes from a saved run in `results/`; a cost is stated before a paid run and the spend after; nothing is claimed that no run or test has shown. It also helped to check a claim against the file instead of writing it from memory.
@@ -124,7 +145,8 @@ A confident statement is not evidence. What helped were the rules we wrote into 
   (three for the agent, five or six for the redlines), because results vary. The spread
   is in the report.
 - **CI with thresholds.** Every push checks the saved runs of stages 2 and 3 against
-  thresholds. A pull request to main also generates new redlines and checks them.
+  thresholds. A pull request to main also generates new redlines and checks them,
+  unless it changes only documentation.
 - **Confidential data.** The landlord's internal playbook stays out of the repository.
   The new texts were checked for word sequences shared with it, and the results were
   checked for the real names from the pseudonymization map.

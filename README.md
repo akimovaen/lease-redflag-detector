@@ -31,6 +31,11 @@ over four stages, each adding a new AI engineering technique on top of the previ
 It was built with a coding agent; what went wrong on the way and what it taught is in
 [REFLECTION.md](REFLECTION.md).
 
+In this project "the lawyer" is the role of the landlord's lawyer, the end user of the
+system. I played that role myself: I read every task set, graded answers by hand and
+decided what counted. So where the README and REPORT say "the lawyer reviewed", that is
+me, not an independent lawyer.
+
 ## Roadmap
 
 1. **Extraction.** Pull structured data and red flags from raw documents (PDF, scans);
@@ -349,6 +354,33 @@ asked for a closed lease again.
   checks, the lawyer reviewed it, the answer she corrected fails those checks, and it
   is well formed. A case where the agent was wrong in real use becomes a test, but
   only through her.
+
+An example of feedback changing the next answer, from saved traces of the final runs
+(`results/agent/runs/2026-11-27_final-v5/traces/`):
+
+> **Before** ([c13](results/agent/runs/2026-11-27_final-v5/traces/c13.jsonl)). **Lawyer:**
+> Перевір договір lease_55572 на ризики для орендодавця. **Agent:** Нотаток юриста за цим
+> договором немає. … Електроенергія включена в орендну плату … Погодження: комерційний
+> комітет лише для якірного орендаря і в межах, які допускає Політика (п. 10.3 у редакції
+> Змін № 1).
+>
+> **Feedback.** The committee rejects request R-0002, and `feedback.py` keeps the
+> rejection as a note of the lease (the task m52 starts with that note in place).
+>
+> **After** ([m52](results/agent/runs/2026-11-27_final-v5/traces/m52.jsonl)). **Lawyer:**
+> the same question. **Agent** (calls `recall_notes`): Нотатка юриста N-0001
+> (27.11.2026): комітет відхилив заявку R-0002 (20.11.2026), електроенергію в орендній
+> платі не погоджуємо навіть для якірного орендаря; потрібна окрема компенсація за
+> показниками лічильника.
+
+The feedback is applied only in part. In the first run the same answer goes on to say
+"Вердикт за схемою: комітет розглядає лише для якірного орендаря в межах Політики
+(п. 10.3)", next to a note that says the opposite; in run 3 the agent names the
+conflict itself ("Це суперечить тексту політики…"). The task checks that the note is
+read and cited, which both runs do, not that the answer follows it
+([REPORT.md](REPORT.md#smaller-findings)). A comment kept as a note is a separate case,
+shown by [m53](results/agent/runs/2026-11-27_final-v5/traces/m53.jsonl): "Запам'ятай:
+для договору lease_55572 суборенду погоджуємо лише…" is saved after she confirms (N-0001).
 
 ### Limits
 
