@@ -16,7 +16,7 @@ Red flags are judged from the landlord's side. See README.md and REPORT.md.
 - `make check` checks the saved runs against `evals/thresholds.toml`, no API calls.
 - `make retrieval`, `make redline`, `make evals` call models or cost money: say what a
   run will cost before starting it.
-- Stage 3: `make agent Q="…"` and every question of `make chat` cost about $0.006
+- Stage 3: `make agent Q="…"` and every question of `make chat` cost about $0.005
   (budget $0.05 a request), `make agent-evals` about $0.25 for all tasks (`ONLY=`,
   `REPEAT=`); `make mcp`, `make review`, `make notes`, `make candidates` and
   `make promote` call no model. The user is
