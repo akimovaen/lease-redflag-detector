@@ -7,7 +7,8 @@ Instructions for the coding agent (Claude Code) working in this repository.
 Red flag detection in commercial leases for the lawyer of a landlord (offices and
 retail, Ukraine). Stage 1 extracts fields and red flags, stage 2 proposes redlines
 with sources (RAG), stage 3 turns it into an agent with tools and an own MCP server.
-Red flags are judged from the landlord's side. See README.md and REPORT.md.
+Red flags are judged from the landlord's side. See README.md, REPORT.md and
+REFLECTION.md.
 
 ## Commands
 
@@ -40,7 +41,8 @@ Red flags are judged from the landlord's side. See README.md and REPORT.md.
 
 - No case-specific tuning: a prompt change must be a general rule, never a fix for
   one failing case. Ideas that are not implemented go to `docs/improvements.md`.
-- Every eval or task set is reviewed by the user (a lawyer) before it counts. Mark
+- Every eval or task set is reviewed by the user, who plays the landlord's lawyer in
+  this project, before it counts. Mark
   drafts as unreviewed. A task from the lawyer's feedback goes in only through
   `make promote`, which checks the review and that the corrected answer fails it.
 - Results vary between runs: compare configurations over several runs, not one.
@@ -49,6 +51,17 @@ Red flags are judged from the landlord's side. See README.md and REPORT.md.
 - Prompts are versioned files under `prompts/`; a new version gets a new file and a
   `prompts/CHANGELOG.md` entry. Each run is saved to its own folder in `results/`.
 - Stay within the budget agreed for the stage; report the spend after paid runs.
+- A threshold changed after a run is recorded as a post-hoc decision, with the run
+  that prompted it, in `evals/thresholds.toml` and the report.
+
+## Working on a step
+
+- Before a step or a pull request, explain its plan as a diff against the plan agreed
+  earlier (re-read it, do not retell it from memory), so no agreed item is dropped.
+- Before overwriting a file that is not committed yet, keep a copy of it; never open
+  a file for writing before its new content is ready.
+- In a mutation check, restore the broken file from its copy (`cp`, then `cmp`), never
+  with `git checkout`, which also wipes work not yet committed.
 
 ## Git and CI
 
@@ -56,6 +69,7 @@ Red flags are judged from the landlord's side. See README.md and REPORT.md.
 - Never push while a CI run on the branch is in progress (`gh run list`); a push
   cancels it and wastes the paid fresh run.
 - Work on a branch, never directly on `main`.
+- A pull request that changes only documentation skips the paid fresh run in CI.
 
 ## Style
 
