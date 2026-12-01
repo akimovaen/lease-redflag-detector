@@ -28,6 +28,8 @@ terminate early or a cost the landlord has to absorb.
 
 A learning project for an AI Engineering course. It is one system built incrementally
 over four stages, each adding a new AI engineering technique on top of the previous one.
+It was built with a coding agent; what went wrong on the way and what it taught is in
+[REFLECTION.md](REFLECTION.md).
 
 ## Roadmap
 
