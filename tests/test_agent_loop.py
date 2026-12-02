@@ -463,3 +463,25 @@ def test_a_side_effect_is_never_cut_halfway_and_leaves_the_loop_free():
     time.sleep(0.5)
     # Cancelled request, a time limit shorter than the tool: the action still ended.
     assert tools.acted == ["t1"]
+
+
+def test_a_tool_that_ends_after_its_timeout_is_still_charged():
+    def slow(call):
+        time.sleep(0.3)
+        return "late"
+
+    tools = Tools(slow, cost=0.01)
+    model = ScriptedModel([search(), final("Пошук не відповів.")])
+
+    async def run_and_wait():
+        answer = await agent(model, tools, tool_timeout_s=0.05).arun("?")
+        await asyncio.sleep(0.5)  # the thread ends meanwhile
+        return answer
+
+    answer = asyncio.run(run_and_wait())
+    [call] = answer.trace.tool_calls()
+    assert call["error_kind"] == "timeout" and call["attempts"] == 3
+    # Each of the three attempts ran on in its thread and called its own model.
+    late = [e for e in answer.trace.events if e["kind"] == "tool_after_stop"]
+    assert [e["content"] for e in late] == ["late"] * 3
+    assert answer.trace.cost_usd == pytest.approx(0.03)

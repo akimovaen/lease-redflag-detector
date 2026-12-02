@@ -33,7 +33,10 @@ reports it as it streams (`Usage`), and the trace charges it to the request.
 
 A failing tool never stops the loop: an exception or a timeout goes back to the model
 as text, and the model decides what to do next. Python cannot kill a thread, so a
-timed-out tool keeps running in the background; its result is dropped. A tool with a
+timed-out tool keeps running in the background; its result is dropped, but not its
+cost: when such a thread ends, after a timeout or after the request was cancelled,
+what it spent is charged to the trace as `tool_after_stop` (a redline calls a model of
+its own). Whoever counts the money of the request hears it from the trace. A tool with a
 side effect therefore has no time limit of its own: it must not act after the model
 was told it had not, and it asks the lawyer to confirm.
 
@@ -379,7 +382,7 @@ class Agent:
         it; the evals run tasks in threads, each with its own agent."""
         if self.runner is None:
             self.runner = asyncio.Runner()
-            weakref.finalize(self, self.runner.close)
+            weakref.finalize(self, close_quietly, self.runner)
         return self.runner.run(self.arun(question, trace, history, context))
 
     async def arun(
@@ -545,7 +548,7 @@ class Agent:
         cost = 0.0
         for attempt in range(1, self.retries.max_attempts + 1):
             result = await self.attempt(
-                call, deadline - self.clock() - self.limits.reserve_s
+                call, deadline - self.clock() - self.limits.reserve_s, trace, step
             )
             cost += result.cost_usd
             result.cost_usd, result.attempts = cost, attempt
@@ -585,25 +588,63 @@ class Agent:
         )
         return result
 
-    async def attempt(self, call: ToolCall, timeout: float) -> ToolResult:
+    async def attempt(
+        self, call: ToolCall, timeout: float, trace: Trace, step: int
+    ) -> ToolResult:
         own = self.tools.timeout_s(call.name) or self.limits.tool_timeout_s
         timeout = min(own, timeout)
+        # The thread's own future, shielded from the waiting: when the wait ends
+        # early, the thread still ends, and what it spent is charged then.
+        thread = asyncio.get_running_loop().run_in_executor(
+            None, self.tools.execute, call
+        )
+        late = partial(after_stop, trace, step, call)
         try:
             if self.tools.side_effect(call.name):
-                # Without a time limit and shielded: a tool cut by a timeout would
-                # still act after the model was told it had not; a cancelled request
-                # leaves it to end on its own. The event loop stays free meanwhile.
-                return await asyncio.shield(asyncio.to_thread(self.tools.execute, call))
-            return await within(asyncio.to_thread(self.tools.execute, call), timeout)
+                # Without a time limit: a tool cut by a timeout would still act after
+                # the model was told it had not; a cancelled request leaves it to end
+                # on its own. The event loop stays free meanwhile.
+                return await asyncio.shield(thread)
+            return await within(asyncio.shield(thread), timeout)
         except TimeoutError:
+            thread.add_done_callback(late)
             return ToolResult(
                 f"Tool {call.name} timed out after {timeout:.0f} s.",
                 True,
                 error_kind="timeout",
             )
+        except asyncio.CancelledError:
+            thread.add_done_callback(late)
+            raise
         except Exception as e:  # noqa: BLE001 - the model gets the error, the loop goes on
             return ToolResult(
                 f"Tool {call.name} failed: {type(e).__name__}: {e}",
                 True,
                 error_kind="exception",
             )
+
+
+def close_quietly(runner: asyncio.Runner) -> None:
+    """Close the event loop of `run` when its agent is collected; collected while
+    another loop runs in this thread (a test, a server), it is left to the process."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:  # no loop runs here: the runner's own may be closed
+        runner.close()
+
+
+def after_stop(trace: Trace, step: int, call: ToolCall, thread: asyncio.Future) -> None:
+    """A tool's thread ended after the request stopped waiting for it: charge what it
+    spent, and record what it did (an action of a cancelled request still happened)."""
+    if thread.cancelled():
+        return
+    error = thread.exception()
+    result = None if error else thread.result()
+    trace.charge(
+        "tool_after_stop",
+        getattr(error, "cost_usd", 0.0) if error else result.cost_usd,
+        step=step,
+        name=call.name,
+        is_error=bool(error) or result.is_error,
+        content=f"{type(error).__name__}: {error}" if error else result.content,
+    )

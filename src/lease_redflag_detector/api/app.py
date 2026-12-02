@@ -27,9 +27,15 @@ registry client per user. Building a request's agent and the tools with a side
 effect run in worker threads, so that nothing a request waits for holds the others.
 Unavailable model: 503 with Retry-After. A request that breaks: 500 with its trace
 id, no details. An action waits for the lawyer 48 hours, then expires (409).
+
+A question goes through `api/limits.py` first: the requests per minute and the daily
+dollars of its key (429 with Retry-After over them, 503 without Redis), then the
+cache of answers (`cached: true`, nothing spent). Its cost is added to the key's day
+after it, and the answer is cached if it can be given again as it is.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -46,10 +52,11 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
+from redis.asyncio import Redis
 
 from lease_redflag_detector.agent.confirm import Pending
 from lease_redflag_detector.agent.loop import Agent, AgentConfig, Answer, StopReason
-from lease_redflag_detector.agent.memory import NoteStore
+from lease_redflag_detector.agent.memory import MANIFEST, NoteStore, policy_version
 from lease_redflag_detector.agent.pending import (
     EXPIRED,
     Decided,
@@ -61,6 +68,7 @@ from lease_redflag_detector.agent.registry_client import RegistryClient
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
+from lease_redflag_detector.api.limits import AnswerCache, Limits, Refused, cacheable
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
@@ -74,17 +82,30 @@ RETRY_AFTER_S = 30  # when the model is unavailable
 class Settings(BaseModel):
     api_keys: dict[str, str]  # key → user
     config: Path = CONFIG
+    redis_url: str = "redis://localhost:6379/0"
+    rate_limit_per_min: int = 4  # requests per key
+    daily_budget_usd: float = 0.20  # per key, UTC day
+    cache_ttl_s: int = 12 * 3600
 
     @classmethod
     def from_env(cls) -> "Settings":
-        """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml."""
+        """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml.
+        The limits from `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`,
+        `CACHE_TTL_S` when set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
             key, _, user = pair.strip().partition(":")
             get_user(user)  # UnknownUser for a user not in configs/users.toml
             keys[key] = user
-        return cls(api_keys=keys)
+        names = {
+            "redis_url": "REDIS_URL",
+            "rate_limit_per_min": "RATE_LIMIT_PER_MIN",
+            "daily_budget_usd": "DAILY_BUDGET_USD",
+            "cache_ttl_s": "CACHE_TTL_S",
+        }
+        set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
+        return cls(api_keys=keys, **set_)
 
 
 @lru_cache
@@ -118,6 +139,7 @@ class AskResponse(BaseModel):
     pending: list[PendingOut] = Field(
         description="Actions that wait for the lawyer: POST /confirmations/{id}."
     )
+    cached: bool = Field(False, description="Given from the cache: nothing spent.")
 
 
 class Decision(BaseModel):
@@ -153,6 +175,8 @@ class Services:
         queue: ApprovalQueue,
         notes: NoteStore,
         pending: PendingActions,
+        limits: Limits,
+        cache: AnswerCache,
         traces: Path = TRACES,
     ):
         self.config = config
@@ -161,7 +185,19 @@ class Services:
         self.queue = queue
         self.notes = notes
         self.pending = pending
+        self.limits = limits
+        self.cache = cache
         self.traces = traces
+        # What an answer depends on besides the question, the user and the notes;
+        # the corpus and the policy are read once, as the search is.
+        self.versions = {
+            "model": config.model,
+            "config": config.name,
+            "prompt": config.prompt,
+            "stop_prompt": config.stop_prompt,
+            "policy": policy_version(),
+            "corpus": hashlib.sha256(MANIFEST.read_bytes()).hexdigest()[:16],
+        }
         self.registries: dict[str, RegistryClient] = {}
         self.lock = threading.Lock()
 
@@ -170,6 +206,9 @@ class Services:
             if user not in self.registries:
                 self.registries[user] = RegistryClient(user=user)
             return self.registries[user]
+
+    def cache_versions(self) -> dict:
+        return {**self.versions, "notes": self.notes.revision()}
 
     def agent(self, user: str, confirm: "DeferringConfirmer") -> Agent:
         config = self.config.model_copy(deep=True)
@@ -230,8 +269,104 @@ CurrentUser = Annotated[str, Depends(current_user)]
 ServicesDep = Annotated[Services, Depends(get_services)]
 
 
+class Caller(BaseModel):
+    user: str
+    api_key: str
+
+
+async def admitted(
+    user: CurrentUser,
+    services: ServicesDep,
+    x_api_key: Annotated[str | None, Header()] = None,
+) -> Caller:
+    """The caller of a question, within the requests per minute of the key (429, or
+    503 without Redis)."""
+    try:
+        await services.limits.admit(x_api_key)
+    except Refused as e:
+        raise refused(e) from None
+    return Caller(user=user, api_key=x_api_key)
+
+
+def refused(e: Refused) -> HTTPException:
+    headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
+    return HTTPException(e.status, e.detail, headers=headers)
+
+
+async def reserve(services: Services, caller: Caller) -> str:
+    """Reserve the most a request may cost on the key's day (429 over the budget, or
+    503 without Redis); `settle` replaces it by the real cost."""
+    try:
+        return await services.limits.reserve(caller.api_key)
+    except Refused as e:
+        raise refused(e) from None
+
+
+async def settle(services: Services, spend: str, run: "Run | None") -> None:
+    """However the request ended: shielded, so that a client that went away cannot
+    stop it. What a tool still running spends later comes through `late_costs`."""
+    cost = run.trace.cost_usd if run else 0.0
+    if run:
+        run.settled = True  # with the cost read above, before any other step runs
+    await asyncio.shield(services.limits.settle(spend, cost))
+
+
+LATE: set[asyncio.Task] = set()  # counting a late cost; kept until it ends
+
+
+def late_costs(services: Services, spend: str) -> Callable[[float], None]:
+    """Add to the key's day the cost of a tool that ended after its request."""
+    loop = asyncio.get_running_loop()
+
+    def add(cost: float) -> None:
+        task = loop.create_task(services.limits.add(spend, cost))
+        LATE.add(task)
+        task.add_done_callback(LATE.discard)
+
+    return lambda cost: loop.call_soon_threadsafe(add, cost)
+
+
+Admitted = Annotated[Caller, Depends(admitted)]
+
+
+async def from_cache(
+    services: Services, caller: Caller, question: str
+) -> tuple[str, AskResponse | None]:
+    """The cache key of the question, and its answer if one is kept; a hit leaves a
+    trace of its own."""
+    versions = await asyncio.to_thread(services.cache_versions)
+    key = services.cache.key(question, caller.user, versions)
+    hit = await services.cache.get(key)
+    if hit is None:
+        return key, None
+    trace_id = uuid.uuid4().hex
+    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    await asyncio.to_thread(
+        trace.add, "cache_hit", question=question, user=caller.user, cache_key=key
+    )
+    return key, AskResponse(
+        **hit, cost_usd=0.0, latency_s=0.0, trace_id=trace_id, pending=[], cached=True
+    )
+
+
+async def keep(services: Services, key: str, run: "Run", answer: Answer) -> AskResponse:
+    """The response, cached if it can be given again as it is."""
+    response = run.response(answer)
+    if cacheable(answer.stop_reason, response.pending, run.trace.events):
+        await services.cache.put(
+            key,
+            {
+                "answer": response.answer,
+                "stop_reason": response.stop_reason,
+                "steps": response.steps,
+            },
+        )
+    return response
+
+
 class Run:
-    """One request: its trace, its confirmer and its agent."""
+    """One request: its trace, its confirmer and its agent. `late` gets the cost of a
+    tool that ended after the request was settled (`settle`), to count it too."""
 
     def __init__(
         self,
@@ -239,11 +374,18 @@ class Run:
         user: str,
         listener: Callable[[dict], None] | None = None,
         on_pending: Callable[[PendingOut], None] | None = None,
+        late: Callable[[float], None] | None = None,
     ):
         self.trace_id = uuid.uuid4().hex
-        self.trace = Trace(
-            services.traces / f"{self.trace_id}.jsonl", listener=listener
-        )
+        self.settled = False
+
+        def hear(event: dict) -> None:
+            if listener:
+                listener(event)
+            if event["kind"] == "tool_after_stop" and self.settled and late:
+                late(event["cost_usd"])
+
+        self.trace = Trace(services.traces / f"{self.trace_id}.jsonl", listener=hear)
         self.confirm = DeferringConfirmer(services.pending, user, on_pending)
         self.agent = services.agent(user, self.confirm)
 
@@ -295,11 +437,25 @@ async def lifespan(app: FastAPI):
         timeout=config.timeout_s, max_retries=config.max_retries
     )
     retriever = await asyncio.to_thread(search_models)
+    redis = Redis.from_url(settings.redis_url)
     app.state.services = Services(
-        config, client, retriever, ApprovalQueue(), NoteStore(), PendingActions()
+        config,
+        client,
+        retriever,
+        ApprovalQueue(),
+        NoteStore(),
+        PendingActions(),
+        Limits(
+            redis,
+            settings.rate_limit_per_min,
+            settings.daily_budget_usd,
+            config.limits.max_usd,
+        ),
+        AnswerCache(redis, settings.cache_ttl_s),
     )
     yield
     await client.close()
+    await redis.aclose()
 
 
 def create_app() -> FastAPI:
@@ -315,28 +471,62 @@ def create_app() -> FastAPI:
 
     @app.post(
         "/ask",
-        responses={401: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+        responses={
+            401: {"model": ErrorOut},
+            429: {"model": ErrorOut},
+            503: {"model": ErrorOut},
+        },
     )
     async def ask(
         body: AskRequest,
-        user: CurrentUser,
+        caller: Admitted,
         services: ServicesDep,
     ) -> AskResponse:
-        run = await asyncio.to_thread(Run, services, user)
+        key, hit = await from_cache(services, caller, body.question)
+        if hit:
+            return hit
+        spend = await reserve(services, caller)
+        run = None
         try:
+            run = await asyncio.to_thread(
+                Run, services, caller.user, late=late_costs(services, spend)
+            )
             answer = await run.agent.arun(body.question, run.trace)
         except Exception:  # noqa: BLE001 - the client gets the trace id, not details
-            return broken(run.trace_id)
+            return broken(run.trace_id if run else None)
+        finally:
+            await settle(services, spend, run)
+        response = await keep(services, key, run, answer)
         if answer.stop_reason == StopReason.MODEL_ERROR:
             return unavailable(run.trace_id)
-        return run.response(answer)
+        return response
 
-    @app.post("/ask/stream", responses={401: {"model": ErrorOut}})
+    @app.post(
+        "/ask/stream",
+        responses={
+            401: {"model": ErrorOut},
+            429: {"model": ErrorOut},
+            503: {"model": ErrorOut},
+        },
+    )
     async def ask_stream(
         body: AskRequest,
-        user: CurrentUser,
+        caller: Admitted,
         services: ServicesDep,
     ) -> StreamingResponse:
+        key, hit = await from_cache(services, caller, body.question)
+        if hit:
+
+            async def replay():
+                yield sse("text", {"step": hit.steps, "text": hit.answer})
+                yield sse("done", hit.model_dump(mode="json"))
+
+            return StreamingResponse(
+                replay(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Trace-Id": hit.trace_id},
+            )
+        spend = await reserve(services, caller)
         events: asyncio.Queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -355,13 +545,18 @@ def create_app() -> FastAPI:
                     },
                 )
 
-        run = await asyncio.to_thread(
-            Run,
-            services,
-            user,
-            listener,
-            lambda out: emit("pending", out.model_dump()),
-        )
+        try:
+            run = await asyncio.to_thread(
+                Run,
+                services,
+                caller.user,
+                listener,
+                lambda out: emit("pending", out.model_dump()),
+                late_costs(services, spend),
+            )
+        except BaseException:
+            await settle(services, spend, None)
+            raise
 
         async def work() -> None:
             try:
@@ -372,6 +567,7 @@ def create_app() -> FastAPI:
                         "text", {"step": step, "text": text}
                     ),
                 )
+                response = await keep(services, key, run, answer)
                 if answer.stop_reason == StopReason.MODEL_ERROR:
                     emit(
                         "error",
@@ -383,7 +579,7 @@ def create_app() -> FastAPI:
                         },
                     )
                 else:
-                    emit("done", run.response(answer).model_dump(mode="json"))
+                    emit("done", response.model_dump(mode="json"))
             except Exception:  # noqa: BLE001 - the client gets the trace id
                 emit(
                     "error",
@@ -394,6 +590,7 @@ def create_app() -> FastAPI:
                     },
                 )
             finally:
+                await settle(services, spend, run)
                 emit(None)
 
         task = asyncio.create_task(work())
@@ -407,7 +604,7 @@ def create_app() -> FastAPI:
                     yield sse(kind, data)
             finally:
                 # The client went away: the request stops. A tool with a side effect
-                # runs in the loop's own thread, so it is never cut halfway.
+                # is shielded, so it is never cut halfway.
                 if not task.done():
                     task.cancel()
 

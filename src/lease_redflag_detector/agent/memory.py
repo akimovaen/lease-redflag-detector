@@ -127,6 +127,17 @@ class NoteStore:
             row = db.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
         return self.note(row) if row else None
 
+    def revision(self) -> str:
+        """Changes whenever a note is kept, replaced or forgotten: a cached answer made
+        before then may miss a note or show one that no longer holds."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT COUNT(*), SUM(status = ?), MAX(created_at), MAX(closed_at) "
+                "FROM notes",
+                (ACTIVE,),
+            ).fetchone()
+        return ":".join(str(v) for v in tuple(row))
+
     def all(self) -> list[Note]:
         with self.connect() as db:
             rows = db.execute("SELECT * FROM notes ORDER BY id").fetchall()
