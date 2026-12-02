@@ -21,6 +21,8 @@
 
 The three tools with a side effect, submit_for_review, remember and forget, ask the
 lawyer themselves, in the code, and are never retried; no other tool changes anything.
+Through the API the lawyer answers later: the tool keeps the action and does nothing
+(`confirm.ask`, `pending.py`).
 
 The search runs in memory (`qdrant_path=None`) and writes new reranker scores to a
 local cache, not to the committed one. Loading the embedding model and the reranker
@@ -36,7 +38,12 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from lease_redflag_detector.agent.access import DENIED
-from lease_redflag_detector.agent.confirm import Confirmer, TerminalConfirmer
+from lease_redflag_detector.agent.confirm import (
+    Confirmer,
+    Pending,
+    TerminalConfirmer,
+    ask,
+)
 from lease_redflag_detector.agent.loop import AgentConfig, require_price
 from lease_redflag_detector.agent.memory import ACTIVE, Note, NoteStore, policy_version
 from lease_redflag_detector.agent.queue import (
@@ -406,6 +413,13 @@ def queue_items(drafts: dict[tuple[str, str], Draft]) -> list[dict]:
     return sorted(items, key=lambda i: (i["section"], i["type"], i["quote"]))
 
 
+# What a tool with a side effect says when the lawyer will answer later (the API).
+AWAITING = (
+    "Nothing is done yet: the lawyer confirms it outside this conversation, as {id}. "
+    "Tell her it waits for her confirmation as {id}."
+)
+
+
 def idempotency_key(lease_id: str, items: list[dict]) -> str:
     """The same lease with the same points and verdicts is the same request, even if
     a rerun words the changed clauses differently."""
@@ -487,7 +501,26 @@ def submit_for_review(
         question = confirmation(
             title, args.lease_id, items, queue.pending(args.lease_id), missing
         )
-        if not confirm(question):
+        action = {
+            "tool": "submit_for_review",
+            "lease_id": args.lease_id,
+            "key": key,
+            "items": items,
+            "user": user,
+        }
+        answer = ask(confirm, question, action)
+        if isinstance(answer, Pending):
+            return Submission(
+                lease_id=args.lease_id,
+                created=False,
+                request_id=None,
+                status="awaiting confirmation",
+                points=len(items),
+                without_redline=missing,
+                confirmation=question,
+                message=AWAITING.format(id=answer.id),
+            )
+        if not answer:
             return Submission(
                 lease_id=args.lease_id,
                 created=False,
@@ -667,7 +700,24 @@ def remember(memory: Memory, confirm: Confirmer):
         if replaced:
             lines.append(f"  Замінить нотатку {note_line(replaced)}")
         question = "\n".join(lines)
-        if not confirm(question):
+        action = {
+            "tool": "remember",
+            "text": args.text,
+            "user": user.id,
+            "entity": user.entity,
+            "version": version,
+            "lease_id": args.lease_id,
+            "topic": args.topic,
+        }
+        answer = ask(confirm, question, action)
+        if isinstance(answer, Pending):
+            return NoteChange(
+                note_id=None,
+                changed=False,
+                confirmation=question,
+                message=AWAITING.format(id=answer.id),
+            )
+        if not answer:
             return NoteChange(
                 note_id=None,
                 changed=False,
@@ -698,7 +748,16 @@ def forget(memory: Memory, confirm: Confirmer):
                 f"No note {args.note_id} in force; recall_notes lists them."
             )
         question = f"Забути нотатку?\n  {note_line(note)}"
-        if not confirm(question):
+        action = {"tool": "forget", "note_id": note.id, "user": memory.user.id}
+        answer = ask(confirm, question, action)
+        if isinstance(answer, Pending):
+            return NoteChange(
+                note_id=note.id,
+                changed=False,
+                confirmation=question,
+                message=AWAITING.format(id=answer.id),
+            )
+        if not answer:
             return NoteChange(
                 note_id=note.id,
                 changed=False,
@@ -716,6 +775,20 @@ def forget(memory: Memory, confirm: Confirmer):
         )
 
     return run
+
+
+def search_models(warm: bool = True) -> Retriever:
+    """The search of the corpus, in memory; `warm` loads both models now. One is
+    enough for a process: the API shares it between requests."""
+    retriever = Retriever(
+        load_chunks(),
+        collection="agent",
+        qdrant_path=None,
+        reranker=RerankScores(local_dir=LOCAL_RERANK),
+    )
+    if warm:
+        retriever.search("орендна плата", k=1)  # loads both models
+    return retriever
 
 
 def build_toolbox(
@@ -741,19 +814,12 @@ def build_toolbox(
     queue = queue or ApprovalQueue()
     confirm = confirm or TerminalConfirmer()
     drafts = Drafts()
-    retriever = retriever or Retriever(
-        load_chunks(),
-        collection="agent",
-        qdrant_path=None,
-        reranker=RerankScores(local_dir=LOCAL_RERANK),
-    )
+    retriever = retriever or search_models(warm)
     corpus_leases = {
         chunk.doc_id
         for chunk in retriever.chunks
         if chunk.meta.get("type") in REGISTRY_TYPES
     }
-    if warm:
-        retriever.search("орендна плата", k=1)  # loads both models
     redline = tool_client(RunConfig.load(ROOT / config.redline), DRAFT_TIMEOUT_S)
     extraction = tool_client(
         RunConfig.load(ROOT / config.extraction), EXTRACT_TIMEOUT_S

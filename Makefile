@@ -6,7 +6,7 @@ RUN ?=
 
 .PHONY: run extract metrics corpus chunks retrieval redline judge scores calibrate \
 	check check-retrieval check-generation check-fresh check-agent evals agent chat agent-evals review \
-	notes candidates promote mcp test lint
+	notes candidates promote mcp api test lint
 
 run: extract metrics
 
@@ -76,6 +76,11 @@ agent:
 	uv run python -m lease_redflag_detector.agent.cli "$(Q)" \
 		$(if $(MAX_STEPS),--max-steps $(MAX_STEPS)) $(if $(MAX_USD),--max-usd $(MAX_USD)) \
 		$(if $(FAULTS),--faults "$(FAULTS)") $(if $(AS_USER),--as $(AS_USER))
+
+# The agent over HTTP (stage 4): http://127.0.0.1:8000/docs; keys in .env as
+# API_KEYS="key:lawyer,key:head"; every question costs as in make agent
+api:
+	uv run python -m lease_redflag_detector.api.app
 
 # A conversation with the agent in the terminal (API calls, about $0.006 a question):
 # make chat [AS_USER=litigator]

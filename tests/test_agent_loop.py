@@ -420,3 +420,46 @@ def test_the_anthropic_model_streams_the_text_and_returns_the_reply():
     assert reply.text == "Шукаю." and reply.tool_calls[0].args == {"q": 1}
     assert (reply.input_tokens, reply.output_tokens) == (10, 5)
     assert client.sent["tool_choice"] == {"type": "auto"}
+
+
+class SideEffectTools(Tools):
+    """A tool with a side effect that takes a while: it records when it has acted."""
+
+    def __init__(self, seconds):
+        super().__init__()
+        self.seconds = seconds
+        self.acted = []
+
+    def side_effect(self, name):
+        return True
+
+    def execute(self, call):
+        self.calls.append(call)
+        time.sleep(self.seconds)
+        self.acted.append(call.id)
+        return ToolResult("done")
+
+
+def test_a_side_effect_is_never_cut_halfway_and_leaves_the_loop_free():
+    tools = SideEffectTools(seconds=0.4)
+    model = ScriptedModel([search(), final()])
+
+    async def cancel_meanwhile():
+        task = asyncio.create_task(agent(model, tools, tool_timeout_s=0.05).arun("?"))
+        ticks = 0
+        for _ in range(100):  # until the tool has started
+            if tools.calls:
+                break
+            await asyncio.sleep(0.01)
+        for _ in range(10):  # the event loop is not blocked by the tool
+            await asyncio.sleep(0.01)
+            ticks += 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return ticks
+
+    assert asyncio.run(cancel_meanwhile()) == 10
+    time.sleep(0.5)
+    # Cancelled request, a time limit shorter than the tool: the action still ended.
+    assert tools.acted == ["t1"]

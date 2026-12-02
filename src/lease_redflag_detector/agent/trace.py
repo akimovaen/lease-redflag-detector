@@ -7,6 +7,7 @@ agent called, whether it acted without permission, its steps, cost and stop reas
 
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from lease_redflag_detector.extraction.metrics import cost_usd
@@ -18,10 +19,13 @@ class Trace:
         path: Path | None = None,
         append: bool = False,
         question: int | None = None,
+        listener: Callable[[dict], None] | None = None,
     ) -> None:
         """`append`: add to the file, as the next question of a conversation does;
-        `question`: its number, written into every event."""
+        `question`: its number, written into every event; `listener`: gets every
+        event as it is added (the stream of the API)."""
         self.path = path
+        self.listener = listener
         self.question = question
         self.events: list[dict] = []
         self.cost_usd = 0.0
@@ -38,6 +42,8 @@ class Trace:
         if self.path:
             with self.path.open("a") as f:
                 f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        if self.listener:
+            self.listener(event)
         return event
 
     def model_call(

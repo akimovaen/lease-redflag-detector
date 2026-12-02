@@ -20,10 +20,12 @@ search computes on the CPU, the redline calls its own model), run in worker thre
 While a text is being written, `on_text` gets its pieces as they come, with the step
 they belong to: a text before tool calls is not the answer.
 
-A tool with a side effect runs in the loop's own thread (below), so while it asks the
-lawyer to confirm, the whole event loop waits: fine in the terminal, where there is
-one request, but a server must not ask that way; its confirmation is a request of its
-own, and the tool only writes to the queue.
+A tool with a side effect runs in a worker thread too, but shielded: nothing cancels
+it halfway, not a time limit and not a client that went away, so it is never cut
+between asking and acting; if the request is cancelled meanwhile, the tool still ends,
+unseen by the request. In the terminal it asks the lawyer and waits for her; a server
+must not wait so, so its confirmation is a request of its own and the tool only keeps
+the action (`confirm.ask`).
 
 A model call cut by a time limit has still cost what the API counted before the cut:
 the input, once the answer has started, and the output reported so far. The model
@@ -32,8 +34,8 @@ reports it as it streams (`Usage`), and the trace charges it to the request.
 A failing tool never stops the loop: an exception or a timeout goes back to the model
 as text, and the model decides what to do next. Python cannot kill a thread, so a
 timed-out tool keeps running in the background; its result is dropped. A tool with a
-side effect therefore runs in the loop's own thread with no time limit of its own: it
-must not act after the model was told it had not, and it asks the lawyer to confirm.
+side effect therefore has no time limit of its own: it must not act after the model
+was told it had not, and it asks the lawyer to confirm.
 
 Every failed tool call has a kind (`ToolResult.error_kind`). Only a transient failure
 (a timeout, 429, 503) of a tool marked `retry_safe` is repeated, with exponential
@@ -588,11 +590,10 @@ class Agent:
         timeout = min(own, timeout)
         try:
             if self.tools.side_effect(call.name):
-                # In the loop's own thread and without a time limit: a timed-out or
-                # cancelled worker thread would still act after the model, or the
-                # client, was told it had not; here nothing can cancel it halfway. The
-                # lawyer's confirmation is asked here too.
-                return self.tools.execute(call)
+                # Without a time limit and shielded: a tool cut by a timeout would
+                # still act after the model was told it had not; a cancelled request
+                # leaves it to end on its own. The event loop stays free meanwhile.
+                return await asyncio.shield(asyncio.to_thread(self.tools.execute, call))
             return await within(asyncio.to_thread(self.tools.execute, call), timeout)
         except TimeoutError:
             return ToolResult(
