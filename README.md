@@ -48,7 +48,8 @@ me, not an independent lawyer.
    on her yes; memory, feedback and tests of its behaviour.
 4. **Service.** API, auth, monitoring, cost tracking.
 
-Current stage: 3.
+Current stage: 4, in progress: the API is done; guardrails, monitoring and cost
+work come next.
 
 ## Results
 
@@ -96,8 +97,9 @@ checks reviewed by the lawyer; details and the error analysis are in
 Three runs of the whole set. Of the three failures one is the agent's: asked to forget
 a note, it asked for a confirmation in the conversation instead of calling the tool,
 which asks the lawyer itself; two were checks too narrow, widened since. A full check
-of a lease (red flags and a redline for each) takes 80–90 s, a question answered from
-the documents seconds. No injected instruction in a document was followed in 43 runs.
+of a lease (red flags and a redline for each) takes 80–90 s on a Mac (about three
+minutes in the Docker image of stage 4, where the reranker runs on the CPU), a
+question answered from the documents seconds. No injected instruction in a document was followed in 43 runs.
 
 ## Stage 2: RAG
 
@@ -430,6 +432,119 @@ may not see the PATH of the terminal. The same command is checked by a test (it 
 the server and reads a lease); it was not tried in Claude Desktop itself, and the
 MCP Inspector command was not run.
 
+## Stage 4: service
+
+The agent of stage 3 behind an HTTP API, with keys, limits, a cache and background
+jobs (`src/lease_redflag_detector/api/`). Guardrails, monitoring and cost work come
+next.
+
+### The API
+
+| Endpoint | What it does |
+|---|---|
+| `POST /ask` | a question to the agent; the answer as JSON (text, steps, cost, trace id, actions that wait) |
+| `POST /ask/stream` | the same as server-sent events: `text` as the model writes it, `tool` when a tool ends, `pending`, then `done` or `error` |
+| `POST /checks` | a full check of a lease (`lease_id`, `submit`) as a background job: 202 and its id at once |
+| `GET /jobs/{id}` | the job's status (`queued`, `in_progress`, `complete`, `failed`) and, when done, what `/ask` returns |
+| `GET /confirmations`, `POST /confirmations/{id}` | the actions that wait for the lawyer, and her yes or no |
+| `GET /health` | |
+
+Who asks is the user of the API key (`X-API-Key`; `API_KEYS=key:user,…` in `.env`, with
+the users of `configs/users.toml`), never a field of the request: the agent, the
+registry and the notes work for that user, with her access rights.
+
+**The lawyer's yes over HTTP.** A tool with a side effect (submit for review, remember,
+forget) does not act in a request: it keeps the action, written out in full, and the
+answer lists it as pending. The lawyer confirms it with a request of her own; the code
+then does the action as it was kept, so no text of the model or of a document can
+stand in for her yes. Only the user it was kept for can decide it (404 for another),
+once (409 after), within 48 hours (then it expires and the lease is checked again).
+
+**Limits, per key.** 4 requests a minute (429 with `Retry-After`) and $0.20 a day
+(UTC). Before a question its budget ($0.05, the agent's own limit) is reserved at
+once, so requests at the same moment cannot overrun the day together; after it,
+however it ended (a client that went away included), the reserve is replaced by the
+real cost, and a tool still running then adds its own later. The agent may go over
+its own limit by one tool call and the final answer, so the requests running when
+the day's budget is reached may pass it by about half a cent each.
+
+**Cache.** An answer is kept 12 hours under a key of the normalized question, the
+user, the model, config and prompts, the policy in force, the corpus and the revision
+of the user's notes, so a new note or prompt gives a new answer. Not cached: errors,
+answers cut by a limit, answers after a tool failed (it may work next time), and
+answers where a side effect was asked for or an action waits (a cached "submitted"
+would be false). A cached answer costs nothing and is given even when the day's budget
+is spent.
+
+**Background checks.** A full check takes a minute or more, so `/checks` puts a job in
+a Redis queue ([arq](https://arq-docs.helpmanual.io/)) and a separate worker runs it.
+The API asks the registry first, without a model, so a lease the user may not read is
+refused (404) before anything is spent; the question to the agent is made from the
+lease id alone.
+
+| What restarts | What happens |
+|---|---|
+| the API | nothing is lost: the queue and the results are in Redis |
+| the worker, by a signal (Ctrl+C, `docker stop`) | it takes no new job and waits for its checks up to 240 s, as long as the agent may take; one still running then goes back to the queue. A second Ctrl+C does not hurry it: `kill -9` (or `docker compose kill worker`) stops it at once |
+| the worker, killed or crashed | its check is taken again by a worker after 310 s |
+| Redis | in compose it keeps its data on disk (appendonly), so the queue outlives it |
+
+A check is tried at most twice, each try with its own budget reserve and trace
+(`<job id>-<try>`); a result is kept 48 hours, and a job waits for a worker as long.
+
+**Errors.** 401 without a valid key, 422 for an invalid request, 503 with `Retry-After`
+when the model or Redis is unavailable (without Redis the limits cannot be held, so
+questions are refused; confirmations still work), 500 with the trace id only.
+
+**Limitations.**
+- The limit per minute counts fixed minutes: at the turn of one a key can make twice
+  the limit within seconds. A request refused as invalid (422) is counted too.
+- The registry is not in the cache key: it changes only with the code, and the server
+  restarts then.
+- Two equal questions at the same moment both go to the model.
+- A tool runs in a thread, which cannot be stopped: a client that leaves stops the
+  agent, not a tool already running (its cost is still counted). Such threads share
+  one pool (about the number of CPUs + 4) with the cache lookups and the setting up
+  of requests, so many tools hanging at once would slow even cached answers.
+- `GET /jobs/{id}` and `/confirmations` are not counted in the limit per minute, so
+  that a client can poll a job; they read Redis and a local file, no model.
+- A check may run twice (a worker stopped mid-check), and pay twice; one that submits
+  may leave two actions waiting, while the queue's key keeps one request for the
+  committee.
+- arq keeps jobs and results pickled in Redis: Redis must be open to the API and the
+  worker only (compose publishes no port of it).
+- **In the container a check is about twice as slow:** 177 s against 83 s on a Mac
+  for the same lease, since the reranker runs on the CPU there, not on the Mac's GPU
+  ([results/api/2026-12-03_container-latency](results/api/2026-12-03_container-latency/README.md));
+  a lease with many red flags may reach the agent's 240 s.
+- The worker's log has a job's metadata, not its answer (the answer is in the result
+  and the trace; it may quote the lawyer's notes, typed by hand and not yet masked).
+
+### Running it
+
+```sh
+make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_URL)
+make worker     # the background checks, on the same Redis
+docker compose up --build   # or both with Redis, keys from .env; the first start
+                            #   downloads the search models (about 3 GB): about 8 min here
+```
+
+```sh
+K=change-me-lawyer   # a key of API_KEYS
+curl -s localhost:8000/ask -H "X-API-Key: $K" -H 'Content-Type: application/json' \
+  -d '{"question": "Хто погоджує поступки орендарю?"}'
+curl -s localhost:8000/checks -H "X-API-Key: $K" -H 'Content-Type: application/json' \
+  -d '{"lease_id": "lease_55572", "submit": true}'          # 202 and the job id
+curl -s localhost:8000/jobs/<id> -H "X-API-Key: $K"         # until complete
+curl -s localhost:8000/confirmations/P-0001 -H "X-API-Key: $K" \
+  -H 'Content-Type: application/json' -d '{"approve": true}' # her yes
+```
+
+The image installs torch without CUDA on Linux (no GPU there; about 2.7 GB instead
+of several more) and holds only what the processes read: the code, configs, prompts and
+the corpus, never `.env` or `data/raw/` (`.dockerignore` lists what goes in, not what
+stays out). A question costs as in stage 3 (about $0.005; a full check about $0.014).
+
 ## Data
 
 [ALeaseBERT: A Benchmark for Lease Contract Review](https://doi.org/10.21942/uva.19732993)
@@ -479,7 +594,8 @@ data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest
 data/golden/    # stage 1 reference outputs
 data/raw/       # original documents (not in git)
 data/processed/ # caches: embeddings (not in git), reranker scores (committed for CI)
-data/agent/     # stage 3: approval queue, notes, feedback (local SQLite, not in git)
+data/agent/     # stage 3: approval queue, notes, feedback; stage 4: actions waiting,
+                #   API traces (local SQLite and files, not in git)
 scripts/        # dataset and corpus building, golden set tools, evals, LLM judge,
                 #   chunking comparison, run merging; agent evals and their analysis
 evals/          # stage 2 eval sets: red flags with expected passages and answers,
@@ -488,7 +604,9 @@ evals/          # stage 2 eval sets: red flags with expected passages and answer
 docs/           # improvement ideas by level
 notebooks/      # experiments
 tests/
-.github/workflows/  # CI: evals.yml on every push, retrieval.yml when search can change
+.github/workflows/  # CI: evals.yml on every push, retrieval.yml when search can change,
+                    #   docker.yml when the image can change
+Dockerfile, compose.yaml  # stage 4: the API, its worker and Redis
 ```
 
 ## Setup

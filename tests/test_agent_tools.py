@@ -243,6 +243,23 @@ def test_new_reranker_scores_go_to_the_local_cache_only(tmp_path):
     assert list(json.loads((local / name).read_text()).values()) == [0.9]
 
 
+def test_two_processes_sharing_the_local_cache_keep_each_others_scores(tmp_path):
+    def scorer(score):
+        scores = RerankScores("m", tmp_path / "committed", local_dir=tmp_path / "local")
+        scores.__dict__["model"] = type(
+            "M", (), {"predict": lambda self, p: [score] * len(p)}
+        )()
+        return scores
+
+    api, worker = scorer(0.1), scorer(0.2)  # both started on the same file
+    assert api.predict([("q", "a")]) == [0.1]
+    assert worker.predict([("q", "b")]) == [0.2]  # does not drop "a"
+    assert api.predict([("q", "c")]) == [0.1]  # nor this one "b"
+    later = scorer(0.9)
+    assert later.predict([("q", "a"), ("q", "b"), ("q", "c")]) == [0.1, 0.2, 0.1]
+    assert [p.name for p in (tmp_path / "local").iterdir()] == ["m.json"]
+
+
 def test_model_calls_inside_tools_fit_in_the_tool_time_limit():
     from lease_redflag_detector.agent.toolset import (
         DRAFT_TIMEOUT_S,

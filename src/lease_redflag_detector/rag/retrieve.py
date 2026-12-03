@@ -21,6 +21,7 @@ regimes (state-property acts and leases).
 import atexit
 import hashlib
 import json
+import os
 import threading
 from dataclasses import dataclass, field
 from functools import cache, cached_property
@@ -151,13 +152,26 @@ def read_scores(path: Path) -> dict[str, float]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def write_scores(path: Path, scores: dict[str, float]) -> dict[str, float]:
+    """Add `scores` to the file and return all it holds. What another process wrote
+    since is kept, and the file is replaced at once, so that a process reading it
+    never sees half of it."""
+    merged = {**read_scores(path), **scores}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    part.write_text(json.dumps(merged), encoding="utf-8")
+    os.replace(part, path)
+    return merged
+
+
 class RerankScores:
     """The cross-encoder with an on-disk cache of its scores.
 
     The cache in `cache_dir` is committed for CI. With `local_dir`, that file is only
     read: new scores go to a cache in `local_dir`, so that interactive use (the agent)
     does not rewrite a committed file on every new query. Scoring is locked, since the
-    agent runs tools in threads.
+    agent runs tools in threads; the API and its worker share the local file
+    (`write_scores`).
     """
 
     def __init__(
@@ -199,8 +213,9 @@ class RerankScores:
                 new = {k: float(s) for (k, _), s in zip(missing, scores, strict=True)}
                 self.cache.update(new)
                 self.written.update(new)
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(json.dumps(self.written), encoding="utf-8")
+                merged = write_scores(self.cache_path, self.written)
+                self.written.update(merged)
+                self.cache.update(merged)
             return [self.cache[k] for k in keys]
 
 

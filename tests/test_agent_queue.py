@@ -242,7 +242,7 @@ def test_a_lost_answer_and_a_second_call_create_one_request(tmp_path):
         '"created":false' in submits[1]["content"] and "R-0001" in submits[1]["content"]
     )
     assert len(queue.all()) == 1 and len(confirm.asked) == 1
-    assert all(t is threading.main_thread() for t in threads)
+    assert len(threads) == 2  # the second call returns the request of the first
 
 
 def test_the_same_points_may_be_submitted_again_after_a_decision(tmp_path):
