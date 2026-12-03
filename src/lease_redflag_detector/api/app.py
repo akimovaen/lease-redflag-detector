@@ -7,6 +7,9 @@
   text as the model writes it; a text before tool calls is not the answer), `tool`
   (a tool call ended, and whether it failed), `pending` (an action waits for the
   lawyer), then `done` (what `/ask` returns) or `error`;
+- `POST /checks`: a full check of a lease as a background job (202 and its id), done
+  by the worker (`api/worker.py`); `GET /jobs/{id}`: its status and, when done, what
+  `/ask` returns;
 - `GET /confirmations`, `POST /confirmations/{id}`: the actions that wait for the
   lawyer, and her answer;
 - `GET /health`.
@@ -32,9 +35,16 @@ A question goes through `api/limits.py` first: the requests per minute and the d
 dollars of its key (429 with Retry-After over them, 503 without Redis), then the
 cache of answers (`cached: true`, nothing spent). Its cost is added to the key's day
 after it, and the answer is cached if it can be given again as it is.
+
+A check (`POST /checks`) is queued only for a lease the user may read: the registry
+is asked first, with no model (404 otherwise). Its job waits in the queue up to
+`JOB_EXPIRES_H` hours for a worker; its trace id is the job's id and its try. arq
+keeps the jobs and their results pickled in Redis, and this process reads them too:
+Redis must not be open to anyone but the API and the worker.
 """
 
 import asyncio
+import datetime
 import hashlib
 import json
 import logging
@@ -45,14 +55,17 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anthropic
+from arq.connections import ArqRedis
+from arq.jobs import Job, JobStatus
+from arq.worker import JobExecutionFailed
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
-from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.confirm import Pending
 from lease_redflag_detector.agent.loop import Agent, AgentConfig, Answer, StopReason
@@ -64,16 +77,29 @@ from lease_redflag_detector.agent.pending import (
     PendingActions,
 )
 from lease_redflag_detector.agent.queue import ApprovalQueue
+from lease_redflag_detector.agent.registry import LEASE_ID
 from lease_redflag_detector.agent.registry_client import RegistryClient
+from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
-from lease_redflag_detector.api.limits import AnswerCache, Limits, Refused, cacheable
+from lease_redflag_detector.api.limits import (
+    AnswerCache,
+    Limits,
+    Refused,
+    cacheable,
+    key_hash,
+)
+from lease_redflag_detector.api.limits import (
+    unavailable as no_redis,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
 TRACES = ROOT / "data" / "agent" / "traces"
 RETRY_AFTER_S = 30  # when the model is unavailable
+CHECK = "check_lease"  # the job of the worker
+JOB_EXPIRES_H = 48  # a job no worker has taken by then is dropped
 
 
 # Settings
@@ -155,6 +181,28 @@ class ConfirmationOut(BaseModel):
     created_at: str
 
 
+LeaseId = Annotated[str, StringConstraints(pattern=LEASE_ID, max_length=40)]
+
+
+class CheckRequest(BaseModel):
+    lease_id: LeaseId
+    submit: bool = Field(
+        False,
+        description="Also submit it for the committee's review: an action that "
+        "waits for the lawyer, as in /ask.",
+    )
+
+
+class JobOut(BaseModel):
+    id: str
+    status: Literal["queued", "in_progress", "complete", "failed"]
+    lease_id: str
+    submit: bool
+    result: AskResponse | None = None
+    detail: str | None = None  # why it failed
+    trace_id: str | None = None
+
+
 class ErrorOut(BaseModel):
     detail: str
     trace_id: str | None = None
@@ -177,6 +225,7 @@ class Services:
         pending: PendingActions,
         limits: Limits,
         cache: AnswerCache,
+        jobs: ArqRedis,
         traces: Path = TRACES,
     ):
         self.config = config
@@ -187,6 +236,7 @@ class Services:
         self.pending = pending
         self.limits = limits
         self.cache = cache
+        self.jobs = jobs
         self.traces = traces
         # What an answer depends on besides the question, the user and the notes;
         # the corpus and the policy are read once, as the search is.
@@ -375,8 +425,9 @@ class Run:
         listener: Callable[[dict], None] | None = None,
         on_pending: Callable[[PendingOut], None] | None = None,
         late: Callable[[float], None] | None = None,
+        trace_id: str | None = None,
     ):
-        self.trace_id = uuid.uuid4().hex
+        self.trace_id = trace_id or uuid.uuid4().hex
         self.settled = False
 
         def hear(event: dict) -> None:
@@ -425,20 +476,15 @@ def sse(kind: str, data) -> str:
 # The app
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    settings = get_settings()
-    if not settings.api_keys:
-        logging.getLogger("uvicorn.error").warning(
-            "API_KEYS is empty: every request will get 401. Set it in .env."
-        )
+async def start(settings: Settings) -> Services:
+    """The services of a process, the API's or the worker's."""
     config = AgentConfig.load(settings.config)
     client = anthropic.AsyncAnthropic(
         timeout=config.timeout_s, max_retries=config.max_retries
     )
     retriever = await asyncio.to_thread(search_models)
-    redis = Redis.from_url(settings.redis_url)
-    app.state.services = Services(
+    redis = ArqRedis.from_url(settings.redis_url)
+    return Services(
         config,
         client,
         retriever,
@@ -452,13 +498,63 @@ async def lifespan(app: FastAPI):
             config.limits.max_usd,
         ),
         AnswerCache(redis, settings.cache_ttl_s),
+        redis,
     )
+
+
+async def stop(services: Services) -> None:
+    await services.client.close()
+    await services.jobs.aclose()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    if not settings.api_keys:
+        logging.getLogger("uvicorn.error").warning(
+            "API_KEYS is empty: every request will get 401. Set it in .env."
+        )
+    app.state.services = await start(settings)
     yield
-    await client.close()
-    await redis.aclose()
+    await stop(app.state.services)
 
 
-def create_app() -> FastAPI:
+def job_trace_id(job_id: str, job_try: int) -> str:
+    return f"{job_id}-{job_try}"
+
+
+def job_out(
+    job_id: str, kwargs: dict, status: JobStatus, result, job_try: int | None = None
+) -> JobOut:
+    """What a client is told of a job; `result` is what the worker returned, or the
+    exception it failed with, at its try `job_try`."""
+    out = JobOut(
+        id=job_id,
+        status="queued",
+        lease_id=kwargs["lease_id"],
+        submit=kwargs["submit"],
+    )
+    if status == JobStatus.in_progress:
+        out.status = "in_progress"
+    elif status == JobStatus.complete:
+        if isinstance(result, dict) and result["status"] == "complete":
+            out.status, out.result = "complete", AskResponse(**result["result"])
+        elif isinstance(result, dict):
+            out.status, out.detail = "failed", result["detail"]
+            out.trace_id = result["trace_id"]
+        elif isinstance(result, TimeoutError):
+            out.status, out.detail = "failed", "The check took too long."
+            out.trace_id = job_trace_id(job_id, job_try) if job_try else None
+        elif isinstance(result, JobExecutionFailed):
+            out.status = "failed"
+            out.detail = "The worker stopped during every try; start the check again."
+        else:
+            out.status, out.detail = "failed", "Internal error."
+    return out
+
+
+def create_app(lifespan=lifespan) -> FastAPI:
+    """`lifespan` makes the services; the tests give their own."""
     app = FastAPI(title="Lease red flag agent", lifespan=lifespan)
 
     @app.exception_handler(Exception)
@@ -613,6 +709,79 @@ def create_app() -> FastAPI:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Trace-Id": run.trace_id},
         )
+
+    @app.post(
+        "/checks",
+        status_code=202,
+        responses={
+            401: {"model": ErrorOut},
+            404: {"model": ErrorOut},
+            429: {"model": ErrorOut},
+            503: {"model": ErrorOut},
+        },
+    )
+    async def check(
+        body: CheckRequest,
+        caller: Admitted,
+        services: ServicesDep,
+    ) -> JobOut:
+        try:  # a lease the user may read, before anything is spent
+            await asyncio.to_thread(
+                services.registry(caller.user).summary, body.lease_id
+            )
+        except TransientError:
+            raise HTTPException(
+                503,
+                "The lease registry is unavailable; try again later.",
+                headers={"Retry-After": str(RETRY_AFTER_S)},
+            ) from None
+        except ToolError:
+            raise HTTPException(
+                404, f"No lease {body.lease_id} you may read."
+            ) from None
+        spend = await reserve(services, caller)
+        job_id = uuid.uuid4().hex
+        kwargs = {
+            "user": caller.user,
+            "key": key_hash(caller.api_key),  # for the reserve of a second try
+            "lease_id": body.lease_id,
+            "submit": body.submit,
+            "spend": spend,
+        }
+        try:
+            await services.jobs.enqueue_job(
+                CHECK,
+                _job_id=job_id,
+                _expires=datetime.timedelta(hours=JOB_EXPIRES_H),
+                **kwargs,
+            )
+        except (RedisError, OSError) as e:
+            await settle(services, spend, None)
+            raise refused(no_redis(e)) from None
+        return job_out(job_id, kwargs, JobStatus.queued, None)
+
+    @app.get(
+        "/jobs/{job_id}",
+        responses={
+            401: {"model": ErrorOut},
+            404: {"model": ErrorOut},
+            503: {"model": ErrorOut},
+        },
+    )
+    async def job(job_id: str, user: CurrentUser, services: ServicesDep) -> JobOut:
+        """A job of the caller's; another user's is not found."""
+        job = Job(job_id, services.jobs)
+        try:
+            # The status first: a job that ends in between is then still found
+            # with its result.
+            status = await job.status()
+            info = await job.info()
+        except (RedisError, OSError) as e:
+            raise refused(no_redis(e)) from None
+        if info is None or info.kwargs.get("user") != user:
+            raise HTTPException(404, f"No job {job_id} of yours.")
+        result = getattr(info, "result", None)
+        return job_out(job_id, info.kwargs, status, result, info.job_try)
 
     @app.get("/confirmations", responses={401: {"model": ErrorOut}})
     async def confirmations(

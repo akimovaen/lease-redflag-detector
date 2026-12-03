@@ -117,8 +117,12 @@ class Limits:
         """Reserve the most a request may cost on the key's day and return the day's
         counter, for `settle`; `Refused` if that would go over the budget. Asked only
         when the answer is not in the cache, which costs nothing."""
+        return await self.reserve_for(key_hash(api_key))
+
+    async def reserve_for(self, hashed_key: str) -> str:
+        """`reserve` by the hash of the key: the worker has no key."""
         now = self.clock()
-        spend = f"budget:{key_hash(api_key)}:{self.day(now)}"
+        spend = f"budget:{hashed_key}:{self.day(now)}"
         try:
             async with self.redis.pipeline(transaction=True) as pipe:
                 total, _ = await (

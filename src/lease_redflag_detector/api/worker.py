@@ -1,0 +1,140 @@
+"""The worker of the API's background jobs: the full check of a lease (stage 4).
+
+    make worker                              next to make api, on the same Redis
+
+A check takes a minute or more, so `POST /checks` does not wait for it: the API puts
+a job in a queue in Redis (arq) and answers 202 with its id at once; this process
+takes the jobs from the queue and runs the agent, as `/ask` does, with the same
+config, budget and rights of the user; `GET /jobs/{id}` reads the status and the
+result from Redis. The question to the agent is made here from the lease id (the
+pattern of the registry), so no text of the request reaches the model. With
+`submit`, the agent also submits the lease for the committee's review: the action
+waits for the lawyer (`POST /confirmations/{id}`), as in `/ask`.
+
+**Money.** The API reserves the most a request may cost on the key's day before the
+job is queued; the job replaces it by the real cost when it ends, however it ends.
+
+**A restart.** The queue and the results are in Redis, so a restart of the API loses
+nothing. A worker stopped by a signal (Ctrl+C, `docker stop`) cancels its jobs and
+puts them back in the queue; a worker that dies leaves its jobs marked as running
+until `JOB_TIMEOUT_S` + 10 s, and another worker takes them then. A job is tried at
+most `MAX_TRIES` times; a job that takes longer than `JOB_TIMEOUT_S` fails without
+another try. A job may therefore be done twice, and pay twice: each try reserves
+its own part of the day's budget (a try that died leaves its reserve for the day),
+and a check that submits may leave two actions waiting for the lawyer; the queue's
+key keeps one request for the committee even if both are confirmed. Each try has its
+own trace, `<job id>-<try>`. A result is kept `KEEP_RESULT_H` hours, as long as an
+action waits for the lawyer; a job that no worker takes within `JOB_EXPIRES_H` hours
+(`app.py`) is dropped from the queue, its reserve kept for its day. Redis itself must
+keep its data on disk (appendonly) for the queue to outlive a restart of Redis.
+
+arq keeps the jobs and their results pickled in Redis: Redis must not be open to
+anyone but the API and the worker. A job holds the user and a hash of the API key,
+never the key. The log keeps what a job was (its id, try and arguments), not its
+answer: the answer is kept in the result and the trace already, and it may quote the
+lawyer's notes, which are typed by hand and not masked (stage 4, PR 2); the leases
+themselves are pseudonymized.
+"""
+
+import asyncio
+import logging
+
+from arq import run_worker
+from arq.connections import RedisSettings
+from arq.worker import func
+
+from lease_redflag_detector.agent.loop import StopReason
+from lease_redflag_detector.api.app import (
+    CHECK,
+    Run,
+    Services,
+    get_settings,
+    job_trace_id,
+    late_costs,
+    settle,
+    start,
+    stop,
+)
+from lease_redflag_detector.api.limits import Refused
+
+log = logging.getLogger(__name__)
+
+JOB_TIMEOUT_S = 300  # the agent stops itself at 240 s
+MAX_TRIES = 2
+KEEP_RESULT_H = 48
+
+
+def check_question(lease_id: str, submit: bool) -> str:
+    if submit:
+        return f"Перевір договір {lease_id} і передай його на погодження комітету."
+    return f"Перевір договір {lease_id} на ризики для орендодавця."
+
+
+def failed(detail: str, trace_id: str | None = None) -> dict:
+    return {"status": "failed", "detail": detail, "trace_id": trace_id}
+
+
+async def check_lease(
+    ctx: dict, *, user: str, key: str, lease_id: str, submit: bool, spend: str
+) -> dict:
+    """A full check of a lease for `user`. What `/ask` would return, or why it
+    failed; a cancelled job (the worker stops) is put back in the queue by arq."""
+    services: Services = ctx["services"]
+    if ctx["job_try"] > 1:
+        try:  # the reserve of the first try was settled or stays for the day
+            spend = await services.limits.reserve_for(key)
+        except Refused as e:
+            return failed(e.detail)
+    run = None
+    try:
+        run = await asyncio.to_thread(
+            Run,
+            services,
+            user,
+            late=late_costs(services, spend),
+            trace_id=job_trace_id(ctx["job_id"], ctx["job_try"]),
+        )
+        answer = await run.agent.arun(check_question(lease_id, submit), run.trace)
+    except Exception:
+        log.exception("The check of %s failed", lease_id)
+        return failed("Internal error.", run.trace_id if run else None)
+    finally:
+        await settle(services, spend, run)
+    if answer.stop_reason == StopReason.MODEL_ERROR:
+        return failed(
+            "The model is unavailable; start the check again later.", run.trace_id
+        )
+    return {
+        "status": "complete",
+        "result": run.response(answer).model_dump(mode="json"),
+    }
+
+
+async def startup(ctx: dict) -> None:
+    ctx["services"] = await start(get_settings())
+
+
+async def shutdown(ctx: dict) -> None:
+    await stop(ctx["services"])
+
+
+class WorkerSettings:
+    functions = (func(check_lease, name=CHECK),)
+    on_startup = startup
+    on_shutdown = shutdown
+    job_timeout = JOB_TIMEOUT_S
+    max_tries = MAX_TRIES
+    keep_result = KEEP_RESULT_H * 3600
+    # The answer is in the result and the trace; the log keeps metadata only.
+    log_results = False
+
+
+def main() -> None:  # pragma: no cover - started by make worker
+    logging.basicConfig(level=logging.INFO)
+    run_worker(
+        WorkerSettings, redis_settings=RedisSettings.from_dsn(get_settings().redis_url)
+    )
+
+
+if __name__ == "__main__":
+    main()

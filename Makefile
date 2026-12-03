@@ -6,7 +6,7 @@ RUN ?=
 
 .PHONY: run extract metrics corpus chunks retrieval redline judge scores calibrate \
 	check check-retrieval check-generation check-fresh check-agent evals agent chat agent-evals review \
-	notes candidates promote mcp api test lint
+	notes candidates promote mcp api worker test lint
 
 run: extract metrics
 
@@ -81,6 +81,10 @@ agent:
 # API_KEYS="key:lawyer,key:head"; every question costs as in make agent
 api:
 	uv run python -m lease_redflag_detector.api.app
+
+# The worker of the API's background jobs (POST /checks), next to make api.
+worker:
+	uv run python -m lease_redflag_detector.api.worker
 
 # A conversation with the agent in the terminal (API calls, about $0.006 a question):
 # make chat [AS_USER=litigator]
