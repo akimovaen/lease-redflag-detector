@@ -1,0 +1,13 @@
+# Only what the API and the worker read: nothing else reaches the image, so neither
+# .env nor data/raw/ (the playbook, the real names) can, whatever is added later.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+!configs
+!prompts
+!data/corpus
+!data/processed/rerank
+**/__pycache__
+**/.DS_Store

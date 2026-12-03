@@ -15,8 +15,10 @@ waits for the lawyer (`POST /confirmations/{id}`), as in `/ask`.
 job is queued; the job replaces it by the real cost when it ends, however it ends.
 
 **A restart.** The queue and the results are in Redis, so a restart of the API loses
-nothing. A worker stopped by a signal (Ctrl+C, `docker stop`) cancels its jobs and
-puts them back in the queue; a worker that dies leaves its jobs marked as running
+nothing. A worker stopped by a signal (Ctrl+C, `docker stop`) takes no new job and
+waits up to `STOP_WAIT_S` for the checks it runs (compose gives it that long before it
+kills it); a check still running then is cancelled and put back in the queue. A
+worker that dies leaves its jobs marked as running
 until `JOB_TIMEOUT_S` + 10 s, and another worker takes them then. A job is tried at
 most `MAX_TRIES` times; a job that takes longer than `JOB_TIMEOUT_S` fails without
 another try. A job may therefore be done twice, and pay twice: each try reserves
@@ -44,8 +46,10 @@ from arq.connections import RedisSettings
 from arq.worker import func
 
 from lease_redflag_detector.agent.loop import StopReason
+from lease_redflag_detector.agent.users import UnknownUser
 from lease_redflag_detector.api.app import (
     CHECK,
+    ExampleKey,
     Run,
     Services,
     get_settings,
@@ -60,6 +64,7 @@ from lease_redflag_detector.api.limits import Refused
 log = logging.getLogger(__name__)
 
 JOB_TIMEOUT_S = 300  # the agent stops itself at 240 s
+STOP_WAIT_S = 240  # as long as the agent may take (request_timeout_s)
 MAX_TRIES = 2
 KEEP_RESULT_H = 48
 
@@ -125,14 +130,19 @@ class WorkerSettings:
     job_timeout = JOB_TIMEOUT_S
     max_tries = MAX_TRIES
     keep_result = KEEP_RESULT_H * 3600
+    job_completion_wait = STOP_WAIT_S
     # The answer is in the result and the trace; the log keeps metadata only.
     log_results = False
 
 
 def main() -> None:  # pragma: no cover - started by make worker
     logging.basicConfig(level=logging.INFO)
+    try:
+        settings = get_settings()
+    except (UnknownUser, ExampleKey) as e:
+        raise SystemExit(f"API_KEYS: {e}") from None
     run_worker(
-        WorkerSettings, redis_settings=RedisSettings.from_dsn(get_settings().redis_url)
+        WorkerSettings, redis_settings=RedisSettings.from_dsn(settings.redis_url)
     )
 
 

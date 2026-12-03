@@ -104,6 +104,12 @@ JOB_EXPIRES_H = 48  # a job no worker has taken by then is dropped
 
 # Settings
 
+EXAMPLE_KEY = "change-me"  # the keys of .env.example, public in the repository
+
+
+class ExampleKey(ValueError):
+    """A key of API_KEYS is one of the template's."""
+
 
 class Settings(BaseModel):
     api_keys: dict[str, str]  # key → user
@@ -115,13 +121,19 @@ class Settings(BaseModel):
 
     @classmethod
     def from_env(cls) -> "Settings":
-        """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml.
-        The limits from `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`,
-        `CACHE_TTL_S` when set."""
+        """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
+        and no key may be one of the template's (`ExampleKey`). The limits from
+        `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S` when
+        set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
             key, _, user = pair.strip().partition(":")
+            if key.startswith(EXAMPLE_KEY):
+                raise ExampleKey(
+                    f"the key of {user} is the template's ({key}), which is public; "
+                    "make your own"
+                )
             get_user(user)  # UnknownUser for a user not in configs/users.toml
             keys[key] = user
         names = {
@@ -829,14 +841,20 @@ def create_app(lifespan=lifespan) -> FastAPI:
     return app
 
 
+def host() -> str:
+    """Where the server listens: this machine only, unless `API_HOST` says otherwise
+    (`0.0.0.0` in a container, whose port compose opens to this machine only)."""
+    return os.environ.get("API_HOST") or "127.0.0.1"
+
+
 def main() -> None:  # pragma: no cover - started by make api
     import uvicorn
 
     try:
         get_settings()
-    except UnknownUser as e:
+    except (UnknownUser, ExampleKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
-    uvicorn.run(create_app(), host="127.0.0.1", port=8000)
+    uvicorn.run(create_app(), host=host(), port=8000)
 
 
 app = create_app()

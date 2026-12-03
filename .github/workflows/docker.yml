@@ -1,0 +1,43 @@
+# The image of the API and its worker builds on a clean machine: on a push or pull
+# request that changes what goes into it. Nothing is pushed to a registry, no API
+# calls are made.
+name: docker
+
+on:
+  push:
+    paths: &image
+      - Dockerfile
+      - .dockerignore
+      - compose.yaml
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - configs/**
+      - prompts/**
+      - data/corpus/**
+      - data/processed/rerank/**
+      - .github/workflows/docker.yml
+  pull_request:
+    paths: *image
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # A .env in the context, so that the check below shows it stays out.
+      - run: cp .env.example .env && docker compose config --quiet
+        env:
+          ANTHROPIC_API_KEY: placeholder
+          API_KEYS: placeholder:lawyer
+      - run: docker build --tag lease-redflag-detector:ci .
+      # What the processes read is there, and what must stay out is not.
+      - run: |
+          docker run --rm lease-redflag-detector:ci sh -c '
+            test ! -e /app/.env && test ! -e /app/data/raw &&
+            python -c "import torch, lease_redflag_detector.api.worker; assert not torch.cuda.is_available()"'

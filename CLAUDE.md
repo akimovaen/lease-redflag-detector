@@ -23,6 +23,10 @@ REFLECTION.md.
   `make promote` call no model. The user is
   `AS_USER=` for the agent and the server, `BY=` for `make review` and `make notes`
   (configs/users.toml); not `USER` or `AS`, which are taken.
+- Stage 4: `make api` and `make worker` (need Redis, `REDIS_URL`) or
+  `docker compose up --build` (needs `ANTHROPIC_API_KEY` and `API_KEYS` in `.env`); a
+  question through the API costs as in stage 3, a full check (`POST /checks`) about
+  $0.014. The first compose start downloads about 3 GB of models.
 - Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for local runs that load Hugging Face models.
 - Start Ollama only for a local run that needs it, and stop it afterwards.
 

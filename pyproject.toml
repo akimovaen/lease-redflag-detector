@@ -27,6 +27,7 @@ dependencies = [
     "redis>=5",
     "sentence-transformers>=6.2.0",
     "tokenizers>=0.23.3",
+    "torch>=2.15.0",  # through sentence-transformers; named for its index below
     "uvicorn>=0.30",
 ]
 
@@ -43,3 +44,13 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.17.0",
 ]
+
+# torch without CUDA on Linux (the Docker image, CI): no GPU there, and the CUDA
+# wheels are gigabytes. macOS takes torch from PyPI as before.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

@@ -1,0 +1,77 @@
+# The API, its worker and Redis (stage 4): docker compose up --build
+#
+# Keys and limits come from .env (see .env.example): only the variables below reach
+# the containers, and without ANTHROPIC_API_KEY or API_KEYS compose stops at once.
+# The API is open to this machine only (127.0.0.1:8000); Redis to no one outside,
+# since arq keeps its jobs pickled there. The first start downloads the search
+# models (about 3 GB) into a volume and embeds the corpus: about 8 minutes here.
+name: lease-redflag
+
+x-app: &app
+  image: lease-redflag-detector:local
+  environment:
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+    API_KEYS: ${API_KEYS:?set API_KEYS in .env, as key:user,key:user}
+    RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-4}
+    DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-0.20}
+    CACHE_TTL_S: ${CACHE_TTL_S:-43200}
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - agent-data:/app/data/agent # queue, notes, actions waiting, traces
+    - hf-cache:/home/app/.cache/huggingface
+    - embeddings:/app/data/processed/embeddings
+    - rerank-local:/app/data/processed/rerank_local
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    # On disk, so that the queue and the day's budgets outlive a restart of Redis.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # The first start downloads the models; a failed check counts only after it,
+      # and a server that answers is healthy at once.
+      start_period: 1800s
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "lease_redflag_detector.api.worker"]
+    # After the API has embedded the corpus into the shared cache, not at once.
+    depends_on:
+      api:
+        condition: service_healthy
+    # A stopping worker waits up to 240 s for its checks (STOP_WAIT_S), as long as
+    # the agent may take, so that a stop does not cut a check halfway.
+    stop_grace_period: 250s
+
+volumes:
+  redis-data:
+  agent-data:
+  hf-cache:
+  embeddings:
+  rerank-local:

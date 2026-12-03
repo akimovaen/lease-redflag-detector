@@ -36,10 +36,12 @@ from lease_redflag_detector.agent.toolset import (
 )
 from lease_redflag_detector.agent.users import get_user
 from lease_redflag_detector.api.app import (
+    ExampleKey,
     Settings,
     create_app,
     get_services,
     get_settings,
+    host,
 )
 from lease_redflag_detector.api.limits import (
     AnswerCache,
@@ -718,7 +720,52 @@ class Hanging(FakeServices):
         return agent
 
 
-def test_a_check_cut_by_a_stopping_worker_runs_again_on_the_next(
+def stop(worker: Worker) -> None:
+    """What Ctrl+C or `docker stop` does to a worker with the wait of the settings."""
+    worker.handle_sig_wait_for_completion(signal.SIGTERM)
+
+
+def test_a_stopping_worker_finishes_the_check_it_runs(tmp_path, arq_on_fakeredis):
+    class Slow(FakeServices):
+        def agent(self, user, confirm):
+            agent = super().agent(user, confirm)
+
+            class Thinking(Model):
+                async def acall(self, *args, **kwargs):
+                    await asyncio.sleep(0.5)
+                    return await super().acall(*args, **kwargs)
+
+            agent.model = self.models[-1] = Thinking(final("Готово."))
+            return agent
+
+    services = Slow(tmp_path)
+
+    async def go():
+        async with http(services) as c:
+            first = (
+                await c.post("/checks", json={"lease_id": "lease_1"}, headers=LAWYER)
+            ).json()
+            w = worker(services, burst=False)
+            main = asyncio.create_task(w.async_run())
+            while not services.models:
+                await asyncio.sleep(0.01)
+            stop(w)
+            # Queued after the signal: left for the next worker.
+            second = (
+                await c.post("/checks", json={"lease_id": "lease_1"}, headers=LAWYER)
+            ).json()
+            await asyncio.gather(main, return_exceptions=True)
+            return [
+                (await c.get(f"/jobs/{j['id']}", headers=LAWYER)).json()
+                for j in (first, second)
+            ]
+
+    first, second = asyncio.run(go())
+    assert first["status"] == "complete" and first["result"]["trace_id"].endswith("-1")
+    assert second["status"] == "queued" and len(services.models) == 1
+
+
+def test_a_check_longer_than_the_wait_is_cut_and_runs_again_on_the_next(
     tmp_path, arq_on_fakeredis
 ):
     services = Hanging(tmp_path, final("Готово."))
@@ -728,12 +775,13 @@ def test_a_check_cut_by_a_stopping_worker_runs_again_on_the_next(
             job = (
                 await c.post("/checks", json={"lease_id": "lease_1"}, headers=LAWYER)
             ).json()
-            first = worker(services, burst=False)
+            first = worker(services, burst=False, job_completion_wait=0.2)
             main = asyncio.create_task(first.async_run())  # as `run` does
             while not (services.models and services.models[0].calls):
                 await asyncio.sleep(0.01)
-            first.handle_sig(signal.SIGTERM)  # Ctrl+C, docker stop
-            await asyncio.gather(main, *first.tasks.values(), return_exceptions=True)
+            stop(first)
+            await asyncio.gather(main, return_exceptions=True)
+            await asyncio.gather(*first.tasks.values(), return_exceptions=True)
             await asyncio.sleep(0.05)  # the cut check's reserve is settled
             between = (await c.get(f"/jobs/{job['id']}", headers=LAWYER)).json()
             money = await spent(services)
@@ -830,3 +878,18 @@ def test_without_redis_a_job_cannot_be_read_503(tmp_path):
     )
     r = client(services).get("/jobs/any", headers=LAWYER)
     assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+
+
+def test_the_server_listens_on_this_machine_unless_told(monkeypatch):
+    monkeypatch.delenv("API_HOST", raising=False)
+    assert host() == "127.0.0.1"
+    monkeypatch.setenv("API_HOST", "0.0.0.0")
+    assert host() == "0.0.0.0"
+
+
+def test_the_keys_of_the_template_are_refused(monkeypatch):
+    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer,change-me-head:head")
+    with pytest.raises(ExampleKey, match="change-me-head"):
+        Settings.from_env()
+    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer")
+    assert Settings.from_env().api_keys == {"my-own-key": "lawyer"}

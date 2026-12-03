@@ -23,10 +23,13 @@ the limit, 429 with the seconds to the next minute. The minutes are fixed, so at
 turn of a minute a key may make twice the limit within seconds; and the counter
 may count a request that is then refused as invalid (422).
 
-Dollars per key and day (UTC): before a request the most it may cost
-(`request_max_usd`) is reserved, in one atomic step; if the day would then go over
+Dollars per key and day (UTC): before a request its budget (`request_max_usd`, the
+agent's own limit) is reserved, in one atomic step; if the day would then go over
 the budget, the reserve is taken back and the request refused (429, until midnight
-UTC). Requests at the same moment therefore cannot overrun it together. After the
+UTC). Requests at the same moment therefore cannot overrun it together, but for one
+thing: the agent may go over its own limit by one tool call and the final answer
+(`agent/loop.py`), so requests running at the turn of the day's budget may pass it
+by that, about half a cent each. After the
 request, however it ended (a client that went away included), the reserve is
 replaced by the real cost, and a tool that was still running then (its thread cannot
 be stopped) adds its cost when it ends. A process that dies in between leaves the
@@ -114,7 +117,7 @@ class Limits:
             )
 
     async def reserve(self, api_key: str) -> str:
-        """Reserve the most a request may cost on the key's day and return the day's
+        """Reserve a request's budget on the key's day and return the day's
         counter, for `settle`; `Refused` if that would go over the budget. Asked only
         when the answer is not in the cache, which costs nothing."""
         return await self.reserve_for(key_hash(api_key))

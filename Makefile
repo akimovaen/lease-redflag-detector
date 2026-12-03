@@ -82,7 +82,9 @@ agent:
 api:
 	uv run python -m lease_redflag_detector.api.app
 
-# The worker of the API's background jobs (POST /checks), next to make api.
+# The worker of the API's background jobs (POST /checks), next to make api. Ctrl+C
+# waits up to 240 s for the checks it runs; kill -9 stops it at once (a check then
+# runs again on the next worker after 310 s).
 worker:
 	uv run python -m lease_redflag_detector.api.worker
 

@@ -55,6 +55,11 @@ Statuses: **idea** · **deferred** · **rejected** · **done**.
 - **Corpus scripts rewrite unchanged files.** *idea, from the review of step 3.2.* `scripts/render_corpus.py` renders every document again, and the new DOCX and PDF files differ only in their internal timestamps; `make corpus --only <id>` rewrote `policy_2026.json` with other JSON formatting and the same content. Both were reverted by hand. Render only the documents whose Markdown changed, with fixed file dates, and write a document only when its content changed.
 - **Edge cases.** *idea.* `chunk_fixed` fails on a document with no text; `score_config` divides by zero for a run with no golden text.
 
+## Service (stage 4)
+
+- **The traces of the API are never cleared.** *idea, for PR 3 (observability), from the review of PR 1.* Every request writes its trace to `data/agent/traces/`, a cached answer too, and nothing removes old ones: on a server the folder (the `agent-data` volume in compose) only grows. To decide with the monitoring: how long a trace is kept (as long as an action may wait, 48 hours, at least), and whether old ones are deleted or rolled into a summary.
+- **The reranker on the CPU in the container.** *idea, for PR 4 (cost and latency).* The same check of lease_55572 took 177 s in the Docker image against 83 s on the Mac (`results/api/2026-12-03_container-latency`): the model calls took the same time, the redlines three to four times longer, since `BAAI/bge-reranker-v2-m3` runs on the CPU in the container and on the GPU (MPS) on the Mac. A lease with more red flags may then reach the agent's 240 s, and the redlines run one after another (see the idea on parallel tool calls below). To try and measure over several runs: rerank fewer candidates, a smaller reranker checked on the retrieval eval, the redlines of one step in parallel, or a GPU host. One run on each side so far.
+
 ## Agent (stage 3)
 
 - **Tool calls of one step run one after another.** *idea.* The model asks for several redlines at once, and the loop runs them in turn (about 25 s each), so a lease with five or six red flags nears the request time limit and the last redlines are skipped as "time limit". Calls of tools without side effects could run in parallel. Revisit if the evals show it.
