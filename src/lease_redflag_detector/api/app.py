@@ -147,8 +147,9 @@ class Settings(BaseModel):
         """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
         and no key may be one of the template's (`ExampleKey`). The limits from
         `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
-        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`, and
-        `TRACE_KEEP_DAYS`, when set."""
+        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`,
+        `TRACE_KEEP_DAYS`, and the agent's config from `AGENT_CONFIG` (relative to
+        the project; an earlier one, to measure it again), when set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
@@ -171,6 +172,8 @@ class Settings(BaseModel):
         set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
         if "FALLBACK_MODEL" in os.environ:  # set and empty turns it off
             set_["fallback_model"] = os.environ["FALLBACK_MODEL"]
+        if os.environ.get("AGENT_CONFIG"):
+            set_["config"] = ROOT / os.environ["AGENT_CONFIG"]
         return cls(api_keys=keys, **set_)
 
 

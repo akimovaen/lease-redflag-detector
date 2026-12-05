@@ -753,7 +753,8 @@ curl -s localhost:8000/confirmations/P-0001 -H "X-API-Key: $K" \
 The image installs torch without CUDA on Linux (no GPU there; about 2.7 GB instead
 of several more) and holds only what the processes read: the code, configs, prompts and
 the corpus, never `.env` or `data/raw/` (`.dockerignore` lists what goes in, not what
-stays out). A question costs as in stage 3 (about $0.005; a full check about $0.014).
+stays out). A question costs about $0.004 and a full check about $0.011 (`agent-haiku-v6`, with
+the prompt cache: `results/bench/README.md`).
 
 ## Data
 
@@ -839,7 +840,7 @@ One command per stage, each on its production config:
 |---|---|---|---|
 | 1 | `make run` | extracts fields and red flags from the 30 evaluation texts and scores them | about $0.1 with Haiku |
 | 2 | `make evals` | redlines for the 24 red flags of the eval set, the LLM judges, scores, thresholds | about $0.6 |
-| 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.25 |
+| 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.19 |
 | all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls |
 
 Run the extraction for one config and score all runs:
@@ -881,19 +882,21 @@ make calibrate                                      # judge against the lawyer's
 make check                                          # thresholds of evals/thresholds.toml
 ```
 
-**Stage 3:** the agent uses Claude Haiku 5.5 and costs about $0.005 per question
-($4.65–4.88 per 1,000 in the final runs; its budget per question is $0.05). The
+**Stage 3:** the agent uses Claude Haiku 5.5 and cost about $0.005 per question
+($4.65–4.88 per 1,000 in the final runs; its budget per question is $0.05). With the
+prompt cache of stage 4 (`agent-haiku-v6`) it costs about $0.004 ($3.60–3.71 per
+1,000 in the runs `2026-12-05_final-v6`). The
 registry server, the access rights and the memory are above.
 
 ```sh
-make agent Q="Перевір договір lease_55572 на ризики для орендодавця."  # about $0.014
+make agent Q="Перевір договір lease_55572 на ризики для орендодавця."  # about $0.011
 make agent Q="…" AS_USER=litigator FAULTS=search_corpus:503   # another user, a failing tool
 make chat [AS_USER=head]                 # a conversation: several questions, remembered
 make notes BY=lawyer [ID=N-0003 FORGET=1]     # the lawyer's notes the agent keeps
 make candidates BY=lawyer [ID=F-0007 ACCEPT=1]  # minuses and corrections from make chat
 make promote ID=F-0007                   # a reviewed draft into the task set
 make review BY=lawyer [ID=R-0001] [STATUS=погоджено COMMENT="…"]   # the approval queue
-make agent-evals NAME=my-change [ONLY="a26 a27"] [REPEAT=3]   # all the tasks, about $0.25
+make agent-evals NAME=my-change [ONLY="a26 a27"] [REPEAT=3]   # all the tasks, about $0.19
 ```
 
 CI runs on every push and pull request

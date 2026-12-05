@@ -93,6 +93,8 @@ def test_the_summary_keeps_the_cold_request_and_failures_apart():
     got = summary(rows)
     q = got["question"]
     assert q["n"] == 10 and q["failed"] == 1
+    # under 20 requests no p95 or p99, which would be the slowest: that is shown
+    assert q["e2e_s"]["p95"] is None and q["e2e_s"]["max"] == 10.0
     assert q["degraded"] == 1 and q["no_trace"] == 1  # counted, not in the figures
     assert q["e2e_s"]["p50"] == 5.0 and q["cost_per_1000_usd"] == 2.0
     assert got["check"]["cost_per_1000_usd"] == 15.0
@@ -136,3 +138,41 @@ def test_a_check_that_never_ends_is_given_up(monkeypatch):
     monkeypatch.setattr(benchmark.time, "sleep", lambda s: None)
     got = benchmark.check(Client(), "lease_55572")
     assert got == {"ok": False, "status": 200, "e2e_s": None, "error": "no end"}
+
+
+def test_the_table_shows_each_run_the_means_and_the_change(tmp_path, monkeypatch):
+    import json
+
+    import bench_table
+
+    def summary(q_cost, c_p50):
+        figures = {
+            "cost_per_1000_usd": q_cost,
+            "e2e_s": {"p50": c_p50, "p95": c_p50, "p99": c_p50, "max": c_p50},
+            "ttft_s": {"p50": 1.0, "p95": 1.0, "p99": 1.0},
+            "failed": 0,
+            "degraded": 0,
+        }
+        return {"question": figures, "check": {**figures, "failed": 1}}
+
+    for run, s in {
+        "a": summary(2.0, 70.0),
+        "b": summary(4.0, 70.0),
+        "c": summary(1.5, 42.0),
+    }.items():
+        (tmp_path / run).mkdir()
+        (tmp_path / run / "summary.json").write_text(json.dumps(s))
+    monkeypatch.setattr(bench_table, "BENCH", tmp_path)
+    text = bench_table.table({"before": ["a", "b"], "after": ["c"]})
+    assert "| before | mean of 2 | **3.00** |" in text  # 2.0 and 4.0
+    assert "| after against before | means | -50 % |" in text
+    assert text.count("| 0 / 1 |") == 3  # the failed checks of each run
+
+
+def test_the_tail_needs_twenty_requests():
+    from benchmark import spread
+
+    many = spread([float(v) for v in range(1, 21)])
+    assert (many["p95"], many["p99"], many["max"]) == (19.0, 20.0, 20.0)
+    few = spread([float(v) for v in range(1, 20)])
+    assert few["p95"] is few["p99"] is None and few["max"] == 19.0

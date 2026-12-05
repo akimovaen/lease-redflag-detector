@@ -19,7 +19,8 @@ machine) gives the time by stage: the agent's model, the tools, and inside the t
 the models of stages 1 and 2 and the redline's search; and the tokens, those the
 prompt cache wrote and read too. Writes results/bench/<date>_<name>/: requests.jsonl,
 summary.json, report.md. With 60 questions p99 is the largest but one or so: read it
-as the tail, not as a measure.
+as the tail, not as a measure. Below `MIN_TAIL` requests p95 and p99 would be the
+slowest one: they are left out, and the slowest is shown as such.
 """
 
 import argparse
@@ -42,6 +43,7 @@ TRACES = ROOT / "data" / "agent" / "traces"
 OUT = ROOT / "results" / "bench"
 STAGES = ("agent_model", "tools", "extraction", "redline_search", "redline_model")
 CHECK_WAIT_S = 600  # a job's own limit is 300 s; the rest is the queue
+MIN_TAIL = 20  # requests, for p95 to differ from the slowest
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -74,6 +76,17 @@ def by_stage(events: list[dict]) -> dict:
     return {"seconds": {k: round(v, 3) for k, v in seconds.items()}, "tokens": tokens}
 
 
+def spread(values: list[float]) -> dict:
+    """p50, p95 and p99 (None below `MIN_TAIL` values) and the slowest."""
+    tail = len(values) >= MIN_TAIL
+    return {
+        "p50": percentile(values, 50),
+        "p95": percentile(values, 95) if tail else None,
+        "p99": percentile(values, 99) if tail else None,
+        "max": max(values, default=None),
+    }
+
+
 def summary(rows: list[dict]) -> dict:
     """Figures by kind of request: seconds, cost per 1000, tokens, stages."""
     out = {}
@@ -92,8 +105,8 @@ def summary(rows: list[dict]) -> dict:
             "failed": sum(1 for r in mine if not r["ok"]),
             "degraded": sum(1 for r in mine if r["ok"] and r.get("degraded")),
             "no_trace": sum(1 for r in mine if r["ok"] and not r["traced"]),
-            "e2e_s": {f"p{p}": percentile(e2e, p) for p in (50, 95, 99)},
-            "ttft_s": {f"p{p}": percentile(ttft, p) for p in (50, 95, 99)},
+            "e2e_s": spread(e2e),
+            "ttft_s": spread(ttft),
             "cost_per_1000_usd": round(1000 * statistics.mean(cost), 4),
             "tokens_mean": {
                 k: round(statistics.mean(r["tokens"][k] for r in got))
@@ -202,6 +215,7 @@ def report(name: str, info: dict, figures: dict) -> str:
         ("e2e p50, s", ("e2e_s", "p50")),
         ("e2e p95, s", ("e2e_s", "p95")),
         ("e2e p99, s", ("e2e_s", "p99")),
+        ("e2e slowest, s", ("e2e_s", "max")),
         ("to the first text shown p50, s", ("ttft_s", "p50")),
         ("to the first text shown p95, s", ("ttft_s", "p95")),
         ("$ per 1000", ("cost_per_1000_usd",)),
@@ -245,7 +259,8 @@ def report(name: str, info: dict, figures: dict) -> str:
             "the time of every tool, the extraction and the redlines below it too: the "
             "rows do not add up. A stage's seconds are summed over its calls, which "
             "may run at once (parallel tools): then e2e, not the stages, shows the "
-            "time saved. With the prompt cache the API counts the input in "
+            "time saved. p95 and p99 need 20 requests at least; below, they would "
+            "be the slowest one, shown apart. With the prompt cache the API counts the input in "
             "three parts: uncached (after the last mark of the cache), written to the "
             "cache, and read from it; the whole input is their sum."
         ),

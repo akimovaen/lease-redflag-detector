@@ -1,0 +1,42 @@
+{
+ "name": "fresh-rag-v6",
+ "note": "Stage 4, PR 4, step 5: acceptance of rag-haiku-v6 (instructions in the prompt cache) against [fresh]; code 7f6fabd.",
+ "date": "2026-12-05T21:42:51",
+ "commit": "7f6fabd",
+ "uncommitted_changes": true,
+ "config": {
+  "name": "rag-haiku-v6",
+  "provider": "anthropic",
+  "model": "claude-haiku-5-5",
+  "prompt": "rag/v3",
+  "max_tokens": 8000,
+  "timeout_s": 180.0,
+  "max_retries": 3,
+  "context_tokens": null,
+  "max_red_flags": null,
+  "prompt_cache": true,
+  "sampling": {
+   "effort": "medium"
+  }
+ },
+ "model": "claude-haiku-5-5",
+ "prompt": "rag/v3",
+ "partial": false,
+ "flag_set": {
+  "path": "evals/redflag_retrieval.toml",
+  "hash": "10aea6a0fe31"
+ },
+ "chunks": {
+  "path": "data/corpus/chunks.jsonl",
+  "hash": "da4817dfe215"
+ },
+ "context_tokens": 6000,
+ "flags": 24,
+ "ok": 24,
+ "repaired": 0,
+ "input_tokens": 153679,
+ "output_tokens": 87653,
+ "cost_usd": 0.06022177,
+ "cost_per_1000_usd": 2.5092404166666666,
+ "latency_p50_s": 16.975
+}

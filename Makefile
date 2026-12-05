@@ -1,5 +1,5 @@
 CONFIG ?= configs/claude-haiku-medium-v3.toml
-RAG_CONFIG ?= configs/rag-haiku-v3.toml
+RAG_CONFIG ?= configs/rag-haiku-v6.toml
 NAME ?= $(shell git rev-parse --short HEAD)
 NOTE ?=
 RUN ?=
