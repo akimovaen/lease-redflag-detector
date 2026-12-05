@@ -625,7 +625,14 @@ class Agent:
                 forced = StopReason.TIMEOUT
                 continue
             except self.model.errors as e:
-                trace.add("model_error", step=step, error=f"{type(e).__name__}: {e}")
+                trace.add(
+                    "model_error",
+                    step=step,
+                    error=f"{type(e).__name__}: {e}",
+                    # The HTTP status, if any: the SDK raises some 5xx (529,
+                    # overloaded) as its general APIStatusError.
+                    status=getattr(e, "status_code", None),
+                )
                 return finish("", StopReason.MODEL_ERROR, step)
             if reply.fallback:
                 spent_in, spent_out, written, read = reply.failed_usage
