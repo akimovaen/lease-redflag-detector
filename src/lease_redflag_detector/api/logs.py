@@ -27,6 +27,7 @@ import time
 import uuid
 from collections.abc import Callable
 
+from lease_redflag_detector.api import metrics
 from lease_redflag_detector.guardrails.pii import mask
 
 TRACE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -116,6 +117,7 @@ class TraceIds:
             return await self.app(scope, receive, send)
         trace_id = new_trace_id()
         token = TRACE_ID.set(trace_id)
+        metrics.IN_FLIGHT.inc()
         start = time.perf_counter()
         status, started = 500, False
 
@@ -134,6 +136,8 @@ class TraceIds:
             await self.app(scope, receive, send_with_id)
         except Exception:
             log.exception("Internal error")
+            route = getattr(scope.get("route"), "path", None) or "unmatched"
+            metrics.INTERNAL_ERRORS.labels(route).inc()
             if started:
                 raise  # too late for another answer: the server closes it
             await send_with_id(
@@ -145,6 +149,14 @@ class TraceIds:
             )
             await send({"type": "http.response.body", "body": self.error(trace_id)})
         finally:
+            seconds = time.perf_counter() - start
+            # The route's template (`/jobs/{job_id}`), so that ids make no series of
+            # their own; a path that matched no route is one series.
+            route = scope.get("route")
+            endpoint = getattr(route, "path", None) or "unmatched"
+            metrics.IN_FLIGHT.dec()
+            metrics.HTTP_REQUESTS.labels(endpoint, str(status)).inc()
+            metrics.HTTP_SECONDS.labels(endpoint).observe(seconds)
             log.info(
                 "request",
                 extra={
@@ -152,7 +164,7 @@ class TraceIds:
                     "path": scope["path"],
                     "status": status,
                     "user": scope.get("state", {}).get("user"),
-                    "latency_s": round(time.perf_counter() - start, 3),
+                    "latency_s": round(seconds, 3),
                 },
             )
             TRACE_ID.reset(token)

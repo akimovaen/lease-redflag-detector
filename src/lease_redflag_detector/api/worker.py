@@ -43,10 +43,11 @@ import logging
 from arq import run_worker
 from arq.connections import RedisSettings
 from arq.worker import func
+from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.loop import StopReason
 from lease_redflag_detector.agent.users import UnknownUser
-from lease_redflag_detector.api import logs
+from lease_redflag_detector.api import logs, metrics
 from lease_redflag_detector.api.app import (
     CHECK,
     ExampleKey,
@@ -68,6 +69,7 @@ JOB_TIMEOUT_S = 300  # the agent stops itself at 240 s
 STOP_WAIT_S = 240  # as long as the agent may take (request_timeout_s)
 MAX_TRIES = 2
 KEEP_RESULT_H = 48
+PUSH_EVERY_S = 30  # the snapshot of the metrics, while no check runs
 
 
 def check_question(lease_id: str, submit: bool) -> str:
@@ -80,11 +82,33 @@ def failed(detail: str, trace_id: str | None = None) -> dict:
     return {"status": "failed", "detail": detail, "trace_id": trace_id}
 
 
-async def check_lease(
+async def check_lease(ctx: dict, **job) -> dict:
+    """A full check of a lease (`check`), counted by how it ended; the worker's
+    metrics then go to Redis for the API (`api/metrics.py`). A try cut by the time
+    limit or by a stopping worker counts as cancelled."""
+    outcome = "cancelled"
+    try:
+        outcome, result = await check(ctx, **job)
+        return result
+    finally:
+        metrics.CHECK_JOBS.labels(outcome).inc()
+        if ctx.get("redis") is not None:
+            await push_metrics(ctx["redis"])
+
+
+async def push_metrics(redis) -> None:
+    try:
+        await metrics.push(redis)
+    except (RedisError, OSError) as e:  # TimeoutError (`PUSH_TIMEOUT_S`) is an OSError
+        log.warning("Redis unavailable, the metrics are not pushed: %r", e)
+
+
+async def check(
     ctx: dict, *, user: str, key: str, lease_id: str, submit: bool, spend: str
-) -> dict:
-    """A full check of a lease for `user`. What `/ask` would return, or why it
-    failed; a cancelled job (the worker stops) is put back in the queue by arq."""
+) -> tuple[str, dict]:
+    """A full check of a lease for `user`: how it ended, and what `/ask` would
+    return or why it failed; a cancelled job (the worker stops) is put back in the
+    queue by arq."""
     services: Services = ctx["services"]
     trace_id = job_trace_id(ctx["job_id"], ctx["job_try"])
     # Every log line of this try carries it; arq runs each job in a task of its own,
@@ -95,7 +119,7 @@ async def check_lease(
         try:  # the reserve of the first try was settled or stays for the day
             spend = await services.limits.reserve_for(key)
         except Refused as e:
-            return failed(e.detail)
+            return "budget", failed(e.detail)
     run = None
     try:
         run = await asyncio.to_thread(
@@ -108,14 +132,14 @@ async def check_lease(
         answer = await run.agent.arun(check_question(lease_id, submit), run.trace)
     except Exception:
         log.exception("The check of %s failed", lease_id)
-        return failed("Internal error.", run.trace_id if run else None)
+        return "error", failed("Internal error.", run.trace_id if run else None)
     finally:
         await settle(services, spend, run)
     if answer.stop_reason == StopReason.MODEL_ERROR:
-        return failed(
+        return "model_unavailable", failed(
             "The model is unavailable; start the check again later.", run.trace_id
         )
-    return {
+    return "complete", {
         "status": "complete",
         "result": run.response(answer).model_dump(mode="json"),
     }
@@ -123,9 +147,20 @@ async def check_lease(
 
 async def startup(ctx: dict) -> None:
     ctx["services"] = await start(get_settings())
+    ctx["pusher"] = asyncio.create_task(keep_pushing(ctx["redis"]))
+
+
+async def keep_pushing(redis) -> None:
+    """The snapshot of the metrics every 30 s, so that it stays live (its key
+    expires in five minutes) while no check runs."""
+    while True:
+        await push_metrics(redis)
+        await asyncio.sleep(PUSH_EVERY_S)
 
 
 async def shutdown(ctx: dict) -> None:
+    if pusher := ctx.get("pusher"):
+        pusher.cancel()
     await stop(ctx["services"])
 
 

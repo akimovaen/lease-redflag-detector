@@ -65,11 +65,13 @@ from typing import Annotated, Literal
 
 import anthropic
 from arq.connections import ArqRedis
+from arq.constants import default_queue_name
 from arq.jobs import Job, JobStatus
 from arq.worker import JobExecutionFailed
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
 
@@ -89,7 +91,7 @@ from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
-from lease_redflag_detector.api import logs
+from lease_redflag_detector.api import logs, metrics
 from lease_redflag_detector.api.limits import (
     AnswerCache,
     Limits,
@@ -101,6 +103,7 @@ from lease_redflag_detector.api.limits import (
     unavailable as no_redis,
 )
 from lease_redflag_detector.api.logs import TRACE_ID, TraceIds, new_trace_id
+from lease_redflag_detector.api.metrics import TraceMetrics
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan
 from lease_redflag_detector.guardrails.pii import mask
 
@@ -364,6 +367,7 @@ async def admitted(
 
 
 def refused(e: Refused) -> HTTPException:
+    metrics.REFUSED.labels(e.reason).inc()
     headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
     return HTTPException(e.status, e.detail, headers=headers)
 
@@ -416,7 +420,11 @@ async def instructions(
     if not kinds:
         return None
     trace_id = request_trace_id()
-    trace = Trace(services.traces / f"{trace_id}.jsonl", trace_id=trace_id)
+    trace = Trace(
+        services.traces / f"{trace_id}.jsonl",
+        listener=TraceMetrics().observe,
+        trace_id=trace_id,
+    )
     await asyncio.to_thread(
         trace.add,
         "guardrail",
@@ -452,7 +460,11 @@ async def from_cache(
     if hit is None:
         return key, None
     trace_id = request_trace_id()
-    trace = Trace(services.traces / f"{trace_id}.jsonl", trace_id=trace_id)
+    trace = Trace(
+        services.traces / f"{trace_id}.jsonl",
+        listener=TraceMetrics().observe,
+        trace_id=trace_id,
+    )
     await asyncio.to_thread(
         trace.add,
         "cache_hit",
@@ -496,8 +508,10 @@ class Run:
     ):
         self.trace_id = trace_id or request_trace_id()
         self.settled = False
+        counted = TraceMetrics()
 
         def hear(event: dict) -> None:
+            counted.observe(event)
             if listener:
                 listener(event)
             if event["kind"] == "tool_after_stop" and self.settled and late:
@@ -645,6 +659,21 @@ def create_app(lifespan=lifespan) -> FastAPI:
     async def health() -> dict:
         return {"status": "ok"}
 
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def prometheus(services: ServicesDep) -> PlainTextResponse:
+        """The metrics of the API and its workers, for Prometheus: no key, since no
+        metric holds a user or a key (`api/metrics.py`)."""
+        workers = {}
+        try:
+            metrics.QUEUE_DEPTH.set(await services.jobs.zcard(default_queue_name))
+            metrics.BUDGET_SPENT.set(await services.limits.spent_today())
+            workers = await metrics.snapshots(services.jobs)
+        except (RedisError, OSError) as e:  # the API's own metrics all the same
+            log.warning("Redis unavailable for the metrics: %s", e)
+        return PlainTextResponse(
+            metrics.exposition(workers), media_type=CONTENT_TYPE_LATEST
+        )
+
     @app.post(
         "/ask",
         responses={
@@ -673,6 +702,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
             answer = await run.agent.arun(body.question, run.trace)
         except Exception:  # the client gets the trace id, the log the details
             log.exception("Internal error")
+            metrics.INTERNAL_ERRORS.labels("/ask").inc()
             return broken(run.trace_id if run else None)
         finally:
             await settle(services, spend, run)
@@ -765,6 +795,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
                     emit("done", response.model_dump(mode="json"))
             except Exception:  # the client gets the trace id, the log the details
                 log.exception("Internal error")
+                metrics.INTERNAL_ERRORS.labels("/ask/stream").inc()
                 emit(
                     "error",
                     {

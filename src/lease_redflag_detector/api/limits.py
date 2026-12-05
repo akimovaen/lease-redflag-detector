@@ -62,9 +62,16 @@ APOSTROPHES = str.maketrans({"’": "'", "ʼ": "'", "`": "'", "‘": "'"})
 
 
 class Refused(Exception):
-    def __init__(self, status: int, detail: str, retry_after: int | None = None):
+    def __init__(
+        self,
+        status: int,
+        detail: str,
+        retry_after: int | None = None,
+        reason: str = "redis",  # minute, budget or redis, for the metrics
+    ):
         super().__init__(detail)
         self.status = status
+        self.reason = reason
         self.detail = detail
         self.retry_after = retry_after
 
@@ -116,6 +123,7 @@ class Limits:
                 429,
                 f"Over {self.per_minute} requests a minute for this key.",
                 60 - int(now % 60),
+                reason="minute",
             )
 
     async def reserve(self, api_key: str) -> str:
@@ -148,8 +156,18 @@ class Limits:
                 429,
                 f"The daily budget of ${self.budget_usd:.2f} for this key is spent.",
                 int(midnight.timestamp() - now),
+                reason="budget",
             )
         return spend
+
+    async def spent_today(self) -> float:
+        """The dollars counted today on all keys, for the metrics."""
+        total = 0.0
+        async for key in self.redis.scan_iter(
+            match=f"budget:*:{self.day(self.clock())}"
+        ):
+            total += float(await self.redis.get(key) or 0)
+        return total
 
     async def add(self, spend: str, cost_usd: float) -> None:
         """A cost that came after the request was settled: a tool still running when
