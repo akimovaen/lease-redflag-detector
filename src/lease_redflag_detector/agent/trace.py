@@ -3,14 +3,34 @@
 Each event is written as soon as it happens, so a request that crashes or is killed
 still leaves the steps it made. The evals read the trace to check which tools the
 agent called, whether it acted without permission, its steps, cost and stop reason.
+
+Every text of an event is masked (`guardrails/pii.py`) before it is kept, written or
+streamed: the question is masked before the model gets it, and this catches what
+comes back in the model's text, the tools' arguments and results. An event in which
+something was masked says which kinds and how many (`pii`).
 """
 
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
 from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.guardrails.pii import mask
+
+
+def masked(value, found: Counter[str]):
+    """`value` with every string in it masked, at any depth; `found` counts."""
+    if isinstance(value, str):
+        text, kinds = mask(value)
+        found.update(kinds)
+        return text
+    if isinstance(value, dict):
+        return {k: masked(v, found) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [masked(v, found) for v in value]
+    return value
 
 
 class Trace:
@@ -35,6 +55,10 @@ class Trace:
                 path.write_text("")
 
     def add(self, kind: str, **fields) -> dict:
+        found: Counter[str] = Counter()
+        fields = masked(fields, found)
+        if found:  # added to what the caller masked itself, if it says so
+            fields["pii"] = dict(Counter(fields.get("pii") or {}) + found)
         event = {"kind": kind, "time": round(time.time(), 3), **fields}
         if self.question is not None:
             event["question"] = self.question

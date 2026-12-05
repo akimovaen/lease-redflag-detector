@@ -79,6 +79,7 @@ class RegistryClient:
         self.lock = asyncio.Lock()
         self._tools: list[dict] | None = None
         self._shared: set[str] | None = None
+        self._listed: set[str] | None = None
         atexit.register(self.close)
 
     # The connection, on the background loop
@@ -115,27 +116,40 @@ class RegistryClient:
             self.stop.set()
         self.client = None
 
-    def run(self, call: Callable[[Client], Coroutine[Any, Any, Any]]):
-        """Run `call` with the connection and wait for it; a lost connection is
+    async def attempt(self, call: Callable[[Client], Coroutine[Any, Any, Any]]):
+        """`call` with the connection, on the background loop; a lost connection is
         dropped, so that the next call opens a new one."""
-
-        async def main():
-            try:
-                return await call(await self.connect())
-            except MCPError as e:
-                if e.code in LOST:
-                    await self.drop()
-                    raise unavailable(e) from e
-                raise refusal(e.error.message) from e
-            except (ToolError, asyncio.CancelledError):
-                raise
-            except Exception as e:  # a broken transport, a dead server
+        try:
+            return await call(await self.connect())
+        except MCPError as e:
+            if e.code in LOST:
                 await self.drop()
                 raise unavailable(e) from e
+            raise refusal(e.error.message) from e
+        except (ToolError, asyncio.CancelledError):
+            raise
+        except Exception as e:  # a broken transport, a dead server
+            await self.drop()
+            raise unavailable(e) from e
 
-        future = asyncio.run_coroutine_threadsafe(main(), self.loop)
+    def run(self, call: Callable[[Client], Coroutine[Any, Any, Any]]):
+        """Run `call` and wait for it, blocking this thread."""
+        future = asyncio.run_coroutine_threadsafe(self.attempt(call), self.loop)
         try:
             return future.result(self.timeout_s + 5)
+        except TimeoutError as e:
+            future.cancel()
+            asyncio.run_coroutine_threadsafe(self.drop(), self.loop)
+            raise unavailable(e) from e
+
+    async def arun(self, call: Callable[[Client], Coroutine[Any, Any, Any]]):
+        """Run `call` and await it from another event loop: no thread waits for it,
+        so a server's pool of threads, which the tools share, is not needed."""
+        future = asyncio.run_coroutine_threadsafe(self.attempt(call), self.loop)
+        try:
+            return await asyncio.wait_for(
+                asyncio.wrap_future(future), self.timeout_s + 5
+            )
         except TimeoutError as e:
             future.cancel()
             asyncio.run_coroutine_threadsafe(self.drop(), self.loop)
@@ -163,7 +177,10 @@ class RegistryClient:
 
     def call(self, name: str, args: dict) -> dict:
         """The structured result of a tool; its failure raises ToolError."""
-        result = self.run(lambda c: c.call_tool(name, args))
+        return self.structured(name, self.run(lambda c: c.call_tool(name, args)))
+
+    @staticmethod
+    def structured(name: str, result) -> dict:
         text = " ".join(getattr(block, "text", "") for block in result.content)
         if result.is_error:
             raise refusal(text.removeprefix(f"Error executing tool {name}: "))
@@ -187,6 +204,17 @@ class RegistryClient:
             text = "".join(getattr(content, "text", "") for content in result.contents)
             self._shared = set(text.split())
         return self._shared
+
+    async def listed(self) -> set[str]:
+        """The leases this user's search shows, the restricted ones too: a lease of
+        another entity is not among them. Asked once, as `shared`; awaited, since
+        the agent asks at the start of every request (`arun`)."""
+        if self._listed is None:
+            name = "find_leases"
+            result = await self.arun(lambda c: c.call_tool(name, {}))
+            found = self.structured(name, result)
+            self._listed = {lease["lease_id"] for lease in found["leases"]}
+        return self._listed
 
     def summary(self, lease_id: str) -> dict:
         return self.call("get_lease", {"lease_id": lease_id})

@@ -33,9 +33,8 @@ keep its data on disk (appendonly) for the queue to outlive a restart of Redis.
 arq keeps the jobs and their results pickled in Redis: Redis must not be open to
 anyone but the API and the worker. A job holds the user and a hash of the API key,
 never the key. The log keeps what a job was (its id, try and arguments), not its
-answer: the answer is kept in the result and the trace already, and it may quote the
-lawyer's notes, which are typed by hand and not masked (stage 4, PR 2); the leases
-themselves are pseudonymized.
+answer: the answer is kept in the result and the trace already, and a log is read by
+more people than the lawyer's own results.
 """
 
 import asyncio

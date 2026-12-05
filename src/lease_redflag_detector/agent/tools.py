@@ -19,8 +19,9 @@ so that the cost counts toward the budget of the request, even when the call fai
 Every failed call gets an `error_kind`, which the loop and the trace use.
 """
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import inspect
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
 
@@ -74,6 +75,8 @@ def api_failure(what: str, error: str | None, cost_usd: float) -> ToolError:
 class Priced:
     output: BaseModel | dict
     cost_usd: float
+    # Texts the tool gave a model of its own, checked for instructions by the loop.
+    read: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -113,17 +116,27 @@ class Toolbox:
         tools: list[Tool],
         on_request: list[Callable[[], None]] | None = None,
         state: Callable[[], str] | None = None,
+        visible: Callable[[], set[str] | Awaitable[set[str]]] | None = None,
     ):
         """`on_request`: what to reset at the start of every request, such as the
         redlines a request has drafted. `state`: what the tools hold from earlier
-        questions of a conversation, told to the model (`chat.Session`)."""
+        questions of a conversation, told to the model (`chat.Session`). `visible`:
+        the leases the user may see, which an answer may name (`Agent`)."""
         self.tools = {tool.name: tool for tool in tools}
         self._schemas = [tool.schema() for tool in tools]
         self.on_request = on_request or []
         self._state = state
+        self._visible = visible
 
     def state(self) -> str:
         return self._state() if self._state else ""
+
+    async def visible_leases(self) -> set[str] | None:
+        """None: no registry, nothing to check against."""
+        if self._visible is None:
+            return None
+        found = self._visible()
+        return await found if inspect.isawaitable(found) else found
 
     def start_request(self) -> None:
         for reset in self.on_request:
@@ -163,7 +176,7 @@ class Toolbox:
                 True,
                 error_kind="invalid_args",
             )
-        cost = 0.0
+        cost, read = 0.0, []
         try:
             output = tool.fn(args)
         except TransientError as e:
@@ -179,7 +192,7 @@ class Toolbox:
         except ToolError as e:
             return ToolResult(str(e), True, e.cost_usd, error_kind="tool_error")
         if isinstance(output, Priced):
-            output, cost = output.output, output.cost_usd
+            output, cost, read = output.output, output.cost_usd, output.read
         raw = (
             output.model_dump(mode="json") if isinstance(output, BaseModel) else output
         )
@@ -195,4 +208,4 @@ class Toolbox:
                 cost,
                 error_kind="schema",
             )
-        return ToolResult(result.model_dump_json(), cost_usd=cost)
+        return ToolResult(result.model_dump_json(), cost_usd=cost, read=read)

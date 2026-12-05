@@ -156,3 +156,24 @@ def test_a_draft_keeps_the_answer_out_and_the_task_set_gets_no_instructions(tmp_
     drafts.write_text(text + 'answer_has = ["24 місяц"]\nreviewed = "2026-11-25"\n')
     assert promote("F-0001", feedback, drafts, tasks) == []
     assert "To complete" not in tasks.read_text()
+
+
+def test_feedback_is_kept_masked(tmp_path):
+    feedback, notes = stores(tmp_path)
+    kept = take_feedback(
+        feedback,
+        notes,
+        LAWYER,
+        1,
+        "Орендар lease_55572 з тел. 050 386 76 58 просить відмову через 18 місяців?",
+        WRONG,
+        read=answers("Ні. Його РНОКПП 3141592650, передзвоніть.", "так"),
+    )
+    assert kept.question == (
+        "Орендар lease_55572 з тел. [phone] просить відмову через 18 місяців?"
+    )
+    assert kept.correction == "Ні. Його РНОКПП [tax number], передзвоніть."
+    [note] = notes.all()
+    assert "386 76 58" not in note.text and "3141592650" not in note.text
+    # A candidate task copies the question and the correction into the evals.
+    assert "[phone]" in draft(kept) and "3141592650" not in draft(kept)

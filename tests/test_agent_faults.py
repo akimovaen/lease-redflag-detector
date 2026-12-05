@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -194,3 +195,8 @@ def test_rules_for_a_tool_replace_the_general_ones():
     assert faulty.execute(call).error_kind is None
     other = ToolCall("t", "get_lease", {"query": "q"})
     assert faulty.execute(other).error_kind == "transient"
+
+
+def test_broken_tools_still_tell_which_leases_the_user_sees():
+    tools = Toolbox([], visible=lambda: {"lease_1"})
+    assert asyncio.run(FaultyToolbox(tools, "503").visible_leases()) == {"lease_1"}

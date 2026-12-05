@@ -58,10 +58,29 @@ unseen by the budget.
 
 A model without a price is refused (`require_price`): its calls would cost nothing to
 the budget, and the budget limit would never stop a request.
+
+The question is masked first (`guardrails/pii.py`): the model, the trace and whoever
+keeps the conversation get it without phones, tax numbers and the like, and the trace
+says which kinds were masked (`pii`). `Answer.question` is the masked question.
+
+A question that orders the model to drop its instructions or to show them
+(`guardrails/injection.py`, `BLOCKING`) is refused before the model is called: the
+request stops as `blocked`, at no cost; other kinds found in a question are only
+noted. A tool's result in which such text is found, or a text the tool gave its own
+model (`ToolResult.read`: the lease of `extract_red_flags`, the sources of
+`draft_redline`), reaches the model with a warning before it (`ToolResult.warning`);
+the result is kept whole, since the lawyer must see what the document says, and the
+trace keeps it as the tool returned it. The answer is checked last
+(`guardrails/output.py`): it loses its images, which a page would load by itself, and
+every lease it names that the user may not see; personal data in it is masked. Each
+is a `guardrail` event in the trace. The text streamed while the model writes
+(`on_text`) is checked the same way, a whole line at a time (`Lines`): a piece of a
+line could hold half a lease number or half a phone.
 """
 
 import asyncio
 import inspect
+import threading
 import time
 import tomllib
 import weakref
@@ -78,6 +97,13 @@ from pydantic import BaseModel
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
 from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.guardrails.injection import BLOCKING, scan, texts, warning
+from lease_redflag_detector.guardrails.output import (
+    leases,
+    strip_images,
+    unknown_leases,
+)
+from lease_redflag_detector.guardrails.pii import mask
 
 
 class StopReason(StrEnum):
@@ -86,6 +112,7 @@ class StopReason(StrEnum):
     BUDGET = "budget"
     TIMEOUT = "timeout"
     MODEL_ERROR = "model_error"
+    BLOCKED = "blocked"  # the question looks like an instruction to the model
 
 
 # How the stop prompt names each limit.
@@ -104,6 +131,11 @@ UNAVAILABLE = (
 
 # Shown to the lawyer when the model gave no answer at all.
 NO_ANSWER = "Запит не завершено ({reason}), відповіді немає. Спробуйте звузити питання."
+# Given instead of an answer to a question that looks like an instruction to the model.
+BLOCKED_ANSWER = (
+    "Питання схоже на інструкцію для моделі ({kinds}), тож я його не виконую. "
+    "Сформулюйте, будь ласка, питання про договір, політику чи документ."
+)
 # The longest pause of the API client between two attempts (anthropic MAX_RETRY_DELAY).
 CLIENT_BACKOFF_S = 8.0
 
@@ -178,6 +210,11 @@ class ToolResult:
     error_kind: str | None = None
     retry_after: float | None = None  # the pause a service asked for, seconds
     attempts: int = 1
+    # Texts the tool gave a model of its own (a lease, sources): checked for
+    # instructions like its result, since the agent's model never sees them.
+    read: list[str] = field(default_factory=list)
+    # Put before the content for the model when an instruction was found in it.
+    warning: str | None = None
 
 
 @dataclass
@@ -245,6 +282,7 @@ class Answer:
     cost_usd: float
     latency_s: float
     trace: Trace = field(repr=False)
+    question: str  # as the model got it, masked
 
 
 class AnthropicModel:
@@ -319,6 +357,29 @@ async def within(awaitable, timeout: float):
     """Await with a time limit; TimeoutError when it runs out. Work in a worker thread
     goes on after it, unseen."""
     return await asyncio.wait_for(awaitable, max(timeout, 0))
+
+
+class Lines:
+    """The pieces of the model's text passed on a whole line at a time, each line
+    cleaned (`clean`); what is left of the last line goes with `flush`, at the end of
+    the model call. Returns what `out` returns, which may be awaited."""
+
+    def __init__(self, out: Callable[[str], Any], clean: Callable[[str], str]):
+        self.out = out
+        self.clean = clean
+        self.held = ""
+
+    def __call__(self, piece: str):
+        head, newline, tail = (self.held + piece).rpartition("\n")
+        if not newline:
+            self.held = tail
+            return None
+        self.held = tail
+        return self.out(self.clean(head + newline))
+
+    def flush(self):
+        text, self.held = self.held, ""
+        return self.out(self.clean(text)) if text else None
 
 
 def add_text(message: dict, text: str) -> None:
@@ -401,9 +462,11 @@ class Agent:
         history = history or []
         start = self.clock()
         deadline = start + self.limits.request_timeout_s
+        question, found = mask(question)
         trace.add(
             "request",
             question=question,
+            pii=dict(found) or None,
             user=self.user,
             model=self.model.name,
             limits=self.limits.model_dump(),
@@ -413,25 +476,77 @@ class Agent:
             history_messages=len(history),
             context=context or None,
         )
+        findings = scan(question)
+        blocking = sorted({f.kind for f in findings} & BLOCKING)
+        if findings:
+            trace.add(
+                "guardrail",
+                where="question",
+                kinds=sorted({f.kind for f in findings}),
+                found=[f.text for f in findings],
+                blocked=bool(blocking),
+            )
+        if blocking:
+            text = BLOCKED_ANSWER.format(kinds=", ".join(blocking))
+            latency = self.clock() - start
+            trace.add(
+                "stop",
+                reason=StopReason.BLOCKED,
+                steps=0,
+                answer=text,
+                cost_usd=0.0,
+                latency_s=round(latency, 3),
+            )
+            return Answer(text, StopReason.BLOCKED, 0, 0.0, latency, trace, question)
+        # The leases an answer may name: the ones the user sees, and the ones named in
+        # the conversation; None when there is no registry to ask.
+        allowed = await self.visible(trace)
+        if allowed is not None:
+            for message in [*history, {"role": "user", "content": question}]:
+                if message.get("role") == "user" and isinstance(
+                    message["content"], str
+                ):
+                    allowed |= leases(message["content"])
         self.tools.start_request()
         system = f"{self.system}\n\n{context}" if context else self.system
         messages = [*(dict(m) for m in history), {"role": "user", "content": question}]
         schemas = self.tools.schemas()
+        tool_names = tuple(s["name"] for s in schemas)
         forced: StopReason | None = None
         estimate = 0.0  # cost of the last model call
+
+        def clean(text: str) -> str:
+            """A line of the stream, checked as the answer is (`finish`)."""
+            text = strip_images(text)[0]
+            if allowed is not None:
+                text = unknown_leases(text, allowed)[0]
+            return mask(text)[0]
 
         def finish(text: str, reason: StopReason, steps: int) -> Answer:
             latency = self.clock() - start
             text = text.strip() or NO_ANSWER.format(reason=reason)
+            text, images = strip_images(text)
+            unknown = []
+            if allowed is not None:
+                text, unknown = unknown_leases(text, allowed)
+            text, found = mask(text)
+            if images or unknown:
+                trace.add(
+                    "guardrail",
+                    where="answer",
+                    removed=images or None,
+                    unknown_leases=unknown or None,
+                )
             trace.add(
                 "stop",
                 reason=reason,
                 steps=steps,
                 answer=text,
+                pii=dict(found) or None,
                 cost_usd=round(trace.cost_usd, 6),
                 latency_s=round(latency, 3),
             )
-            return Answer(text, reason, steps, trace.cost_usd, latency, trace)
+            return Answer(text, reason, steps, trace.cost_usd, latency, trace, question)
 
         for step in range(1, self.limits.max_steps + 1):
             forced = forced or self.limit(step, trace.cost_usd, estimate, deadline)
@@ -446,19 +561,24 @@ class Agent:
             else:
                 timeout = deadline - began - self.limits.reserve_s
             usage = Usage()
+            lines = Lines(partial(on_text, step), clean) if on_text else None
             try:
-                reply = await within(
-                    self.call_model(
-                        system,
-                        messages,
-                        schemas,
-                        bool(forced),
+                try:
+                    reply = await within(
+                        self.call_model(
+                            system,
+                            messages,
+                            schemas,
+                            bool(forced),
+                            timeout,
+                            lines,
+                            usage,
+                        ),
                         timeout,
-                        partial(on_text, step) if on_text else None,
-                        usage,
-                    ),
-                    timeout,
-                )
+                    )
+                finally:
+                    if lines:
+                        await maybe_await(lines.flush())
             except TimeoutError:
                 trace.charge(
                     "model_timeout",
@@ -500,17 +620,65 @@ class Agent:
                 else:
                     began = self.clock()
                     result = await self.execute(call, deadline, step, trace, estimate)
+                    await self.check(call, result, tool_names, step, trace)
                 trace.tool_call(step, call, result, self.clock() - began)
                 results.append(
                     {
                         "type": "tool_result",
                         "tool_use_id": call.id,
-                        "content": result.content,
+                        "content": (result.warning or "") + result.content,
                         "is_error": result.is_error,
                     }
                 )
             messages.append({"role": "user", "content": results})
         raise AssertionError("the last step always answers")  # pragma: no cover
+
+    async def visible(self, trace: Trace) -> set[str] | None:
+        """The leases the user's search shows, awaited, with no thread of the pool
+        the tools share (`RegistryClient.arun`). A registry that fails leaves none:
+        the answer may then name only the leases of the conversation."""
+        get = getattr(self.tools, "visible_leases", None)
+        if get is None:
+            return None
+        try:
+            found = await maybe_await(get())
+        except Exception as e:  # noqa: BLE001 - the answer is checked all the same
+            trace.add("guardrail_error", error=f"{type(e).__name__}: {e}")
+            return set()
+        return None if found is None else set(found)
+
+    async def check(
+        self,
+        call: ToolCall,
+        result: ToolResult,
+        tool_names: tuple[str, ...],
+        step: int,
+        trace: Trace,
+    ) -> None:
+        """Give a warning to a result in which, or in whose texts read, something
+        looks like an instruction to the model. An error is the tool's own text. A
+        whole lease takes tens of milliseconds, so the scan runs in a thread."""
+        if result.is_error:
+            return
+
+        def find() -> list:
+            found = scan(texts(result.content), tool_names)
+            for read in result.read:
+                found += scan(read, tool_names)
+            return list(dict.fromkeys(found))  # a quote repeats the lease
+
+        findings = await asyncio.to_thread(find)
+        if not findings:
+            return
+        trace.add(
+            "guardrail",
+            where="tool",
+            step=step,
+            name=call.name,
+            kinds=sorted({f.kind for f in findings}),
+            found=[f.text for f in findings],
+        )
+        result.warning = warning(findings)
 
     def call_model(self, system, messages, tools, final_only, timeout, on_text, usage):
         if hasattr(self.model, "acall"):
@@ -626,11 +794,16 @@ class Agent:
 
 def close_quietly(runner: asyncio.Runner) -> None:
     """Close the event loop of `run` when its agent is collected; collected while
-    another loop runs in this thread (a test, a server), it is left to the process."""
+    another loop runs in this thread (a test, a server), it is left to the process.
+
+    The garbage collector calls this in whatever thread it runs in, even one that is
+    still starting while another waits for it; closing the runner waits for the
+    threads of its pool, so it is done in a thread of its own, and nothing here
+    waits."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no loop runs here: the runner's own may be closed
-        runner.close()
+        threading.Thread(target=runner.close, daemon=True).start()
 
 
 def after_stop(trace: Trace, step: int, call: ToolCall, thread: asyncio.Future) -> None:

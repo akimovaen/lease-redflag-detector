@@ -24,6 +24,7 @@ from pathlib import Path
 
 from lease_redflag_detector.agent.memory import NoteStore, policy_version
 from lease_redflag_detector.agent.users import User
+from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
 FEEDBACK = ROOT / "data" / "agent" / "feedback.db"
@@ -95,6 +96,10 @@ class FeedbackStore:
         correction: str | None = None,
         conversation: str | None = None,
     ) -> Feedback:
+        """Kept masked (`guardrails/pii.py`): the question and the correction are
+        typed by hand, and a candidate task copies them into the evals."""
+        question, answer = mask(question)[0], mask(answer)[0]
+        correction = mask(correction)[0] if correction else correction
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             count = db.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]

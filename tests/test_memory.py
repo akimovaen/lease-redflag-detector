@@ -1,4 +1,7 @@
+import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -184,3 +187,35 @@ def test_each_lease_is_asked_about_once_per_call(tmp_path):
     for topic in ("indexation_limited", "tenant_break_option", "landlord_repairs"):
         mem.store.add(f"Нотатка про {topic}.", "lawyer", ENTITY_A, VERSION, OPEN, topic)
     assert len(mem.notes()) == 3 and asked == [OPEN]
+
+
+def test_a_note_is_kept_masked(tmp_path):
+    store = NoteStore(tmp_path / "memory.db")
+    note, _ = store.add(
+        "Директор орендаря: тел. 050 386 76 58.", "lawyer", ENTITY_A, VERSION
+    )
+    assert note.text == "Директор орендаря: тел. [phone]."
+    assert store.get(note.id).text == note.text
+
+
+def test_the_registry_lists_the_restricted_leases_but_not_another_entitys():
+    listed = asyncio.run(CLIENTS["lawyer"].listed())
+    assert {"lease_55572", "lease_35532", NDA} <= listed  # A and C are listed
+    assert "lease_56855" not in listed  # B: another entity
+    assert "lease_56855" in asyncio.run(CLIENTS["lawyer_b"].listed())
+
+
+def test_the_registry_is_asked_without_a_thread_of_the_tools_pool():
+    client = RegistryClient(build_server(get_user("lawyer")), user="lawyer")
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(1))
+        taken = threading.Event()
+        loop.run_in_executor(None, taken.wait)  # a hung tool holds the only thread
+        try:
+            return await asyncio.wait_for(client.listed(), 10)
+        finally:
+            taken.set()
+
+    assert "lease_55572" in asyncio.run(go())

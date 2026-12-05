@@ -26,7 +26,9 @@ REFLECTION.md.
 - Stage 4: `make api` and `make worker` (need Redis, `REDIS_URL`) or
   `docker compose up --build` (needs `ANTHROPIC_API_KEY` and `API_KEYS` in `.env`); a
   question through the API costs as in stage 3, a full check (`POST /checks`) about
-  $0.014. The first compose start downloads about 3 GB of models.
+  $0.014. The first compose start downloads about 3 GB of models. `make guardrails`
+  and `make check-guardrails` call no model; the rules of `guardrails/injection.py`
+  are frozen: a change is a post-hoc decision with its run (`evals/thresholds.toml`).
 - Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for local runs that load Hugging Face models.
 - Start Ollama only for a local run that needs it, and stop it afterwards.
 

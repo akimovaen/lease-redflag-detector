@@ -29,6 +29,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from lease_redflag_detector.guardrails.pii import mask
+
 ROOT = Path(__file__).resolve().parents[3]
 MEMORY = ROOT / "data" / "agent" / "memory.db"
 MANIFEST = ROOT / "data" / "corpus" / "manifest.csv"
@@ -198,7 +200,9 @@ class NoteStore:
         """A new active note (True), replacing the active one on the same lease and
         topic; the same note already active is returned as it is (False). With
         `replace` False nothing is replaced: a record that adds to the others, such as
-        a committee's decision or a correction."""
+        a committee's decision or a correction. The text is kept masked
+        (`guardrails/pii.py`): it goes to the model with every recall."""
+        text = mask(text)[0]
         with self.transaction() as db:
             same = db.execute(
                 "SELECT * FROM notes WHERE status = ? AND entity = ? AND lease_id IS ? "
