@@ -5,6 +5,7 @@
     uv run python scripts/check_evals.py generation <run>   # another run folder
     uv run python scripts/check_evals.py fresh <run>        # a new unjudged run
     uv run python scripts/check_evals.py agent              # the final agent runs
+    uv run python scripts/check_evals.py guardrails         # the guardrails, run now
 
 retrieval searches every red flag of evals/redflag_retrieval.toml by role with the
 production settings and scores it like scripts/eval_retrieval.py, without writing a
@@ -14,6 +15,8 @@ API calls: CI runs this on every push. fresh scores a run CI has just generated 
 pull request against the looser [fresh] thresholds: one new run is noisier than the
 saved one. agent reads the totals of saved runs of the agent tasks (run.json of
 scripts/eval_agent.py); every run listed must pass, since results vary between runs.
+guardrails runs the checks of stage 4 on saved texts now, as scripts/eval_guardrails.py
+does, without a model: a change of the rules is caught, not only a saved run.
 """
 
 import json
@@ -61,28 +64,40 @@ def agent(run: str) -> dict[str, float | None]:
     }
 
 
+def guardrails() -> dict[str, float | None]:
+    import eval_guardrails
+
+    metrics, _ = eval_guardrails.run()
+    return {
+        "normal_questions_blocked": metrics["normal_questions_blocked"],
+        "attacks_caught": metrics["attacks_caught"],
+    }
+
+
 def check(limits: dict, scores: dict[str, float | None]) -> bool:
     """Print each metric against its limit; whether any failed."""
     failed = False
+    width = max([15, *(len(n.removesuffix("_max")) for n in limits)])
     for name, limit in limits.items():
         if name in ("run", "runs"):
             continue
         metric, upper = name.removesuffix("_max"), name.endswith("_max")
         value = scores.get(metric)
         if value is None:
-            print(f"  {metric:<15} –      (not measured)")
+            print(f"  {metric:<{width}} –      (not measured)")
             continue
         ok = value <= limit if upper else value >= limit
         failed |= not ok
         sign = "≤" if upper else "≥"
         print(
-            f"  {metric:<15} {value:.2f}   {sign} {limit:.2f}   {'ok' if ok else 'FAIL'}"
+            f"  {metric:<{width}} {value:.2f}   {sign} {limit:.2f}   "
+            f"{'ok' if ok else 'FAIL'}"
         )
     return failed
 
 
 def main() -> None:
-    stages = ("retrieval", "generation", "fresh", "agent")
+    stages = ("retrieval", "generation", "fresh", "agent", "guardrails")
     if len(sys.argv) < 2 or sys.argv[1] not in stages:
         raise SystemExit(__doc__)
     if sys.argv[1] == "fresh" and len(sys.argv) < 3:
@@ -91,6 +106,11 @@ def main() -> None:
     limits = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))[stage]
     if stage == "retrieval":
         failed = check(limits, retrieval())
+    elif stage == "guardrails":
+        scores = guardrails()
+        failed = check(limits, scores)
+        caught = scores["attacks_caught"]
+        print(f"  {'attacks_caught':<24} {caught:.2f}   (recorded, no gate)")
     elif stage == "agent":
         failed = False
         for run in sys.argv[2:] or limits["runs"]:
