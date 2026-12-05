@@ -145,7 +145,7 @@ class FakeServices:
     def cache_versions(self):
         return {**self.versions, "notes": self.notes.revision()}
 
-    def agent(self, user, confirm):
+    def agent(self, user, confirm, fallback=False):
         # A general note needs no lease, so no registry.
         memory = Memory(self.notes, None, get_user(user))
         tools = Toolbox(
@@ -317,7 +317,7 @@ def test_requests_through_the_api_do_not_wait_for_each_other(tmp_path):
             return await super().acall(*args, **kwargs)
 
     class SlowServices(FakeServices):
-        def agent(self, user, confirm):
+        def agent(self, user, confirm, fallback=False):
             agent = super().agent(user, confirm)
             agent.model = Slow(final())
             return agent
@@ -550,7 +550,7 @@ def test_a_stream_the_client_left_is_still_counted(tmp_path):
             return reply
 
     class PricedServices(FakeServices):
-        def agent(self, user, confirm):
+        def agent(self, user, confirm, fallback=False):
             agent = super().agent(user, confirm)
             agent.model = Priced(keep_a_note(), final())
             return agent
@@ -625,7 +625,7 @@ def test_a_tool_still_running_when_the_client_left_adds_its_cost_later(tmp_path)
             return ToolResult("redline", cost_usd=0.003)
 
     class Draft(FakeServices):
-        def agent(self, user, confirm):
+        def agent(self, user, confirm, fallback=False):
             call = ToolCall("d1", "draft_redline", {})
             first = Reply("", [call], [{"type": "tool_use", "id": "d1"}])
             return Agent(
@@ -768,7 +768,7 @@ def test_a_check_that_breaks_or_finds_the_model_down_fails_with_its_trace_id(
 class Hanging(FakeServices):
     """The first check hangs in the model until it is cut; the next ones answer."""
 
-    def agent(self, user, confirm):
+    def agent(self, user, confirm, fallback=False):
         agent = super().agent(user, confirm)
         if len(self.models) == 1:
 
@@ -788,7 +788,7 @@ def stop(worker: Worker) -> None:
 
 def test_a_stopping_worker_finishes_the_check_it_runs(tmp_path, arq_on_fakeredis):
     class Slow(FakeServices):
-        def agent(self, user, confirm):
+        def agent(self, user, confirm, fallback=False):
             agent = super().agent(user, confirm)
 
             class Thinking(Model):

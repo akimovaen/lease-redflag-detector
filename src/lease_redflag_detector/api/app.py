@@ -76,6 +76,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.confirm import Pending
+from lease_redflag_detector.agent.fallback import Breaker, FallbackModel, OllamaModel
 from lease_redflag_detector.agent.loop import Agent, AgentConfig, Answer, StopReason
 from lease_redflag_detector.agent.memory import MANIFEST, NoteStore, policy_version
 from lease_redflag_detector.agent.pending import (
@@ -132,12 +133,17 @@ class Settings(BaseModel):
     rate_limit_per_min: int = 4  # requests per key
     daily_budget_usd: float = 0.20  # per key, UTC day
     cache_ttl_s: int = 12 * 3600
+    # The local model that answers questions when Claude cannot (`agent/fallback.py`);
+    # empty: none, and a question then gets 503 as before.
+    fallback_model: str = "qwen3:8b"
+    ollama_host: str = "http://localhost:11434"
 
     @classmethod
     def from_env(cls) -> "Settings":
         """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
         and no key may be one of the template's (`ExampleKey`). The limits from
-        `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S` when
+        `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
+        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`, when
         set."""
         load_dotenv(ROOT / ".env")
         keys = {}
@@ -155,8 +161,11 @@ class Settings(BaseModel):
             "rate_limit_per_min": "RATE_LIMIT_PER_MIN",
             "daily_budget_usd": "DAILY_BUDGET_USD",
             "cache_ttl_s": "CACHE_TTL_S",
+            "ollama_host": "OLLAMA_HOST",
         }
         set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
+        if "FALLBACK_MODEL" in os.environ:  # set and empty turns it off
+            set_["fallback_model"] = os.environ["FALLBACK_MODEL"]
         return cls(api_keys=keys, **set_)
 
 
@@ -192,6 +201,11 @@ class AskResponse(BaseModel):
         description="Actions that wait for the lawyer: POST /confirmations/{id}."
     )
     cached: bool = Field(False, description="Given from the cache: nothing spent.")
+    degraded: bool = Field(
+        False,
+        description="Claude was down and the local model answered a step: weaker, "
+        "and the answer says so.",
+    )
 
 
 class Decision(BaseModel):
@@ -253,6 +267,7 @@ class Services:
         cache: AnswerCache,
         jobs: ArqRedis,
         traces: Path = TRACES,
+        local: OllamaModel | None = None,
     ):
         self.config = config
         self.client = client
@@ -264,6 +279,8 @@ class Services:
         self.cache = cache
         self.jobs = jobs
         self.traces = traces
+        self.local = local
+        self.breaker = Breaker()  # one for the process: Claude is down for all
         # What an answer depends on besides the question, the user and the notes;
         # the corpus and the policy are read once, as the search is.
         self.versions = {
@@ -286,7 +303,11 @@ class Services:
     def cache_versions(self) -> dict:
         return {**self.versions, "notes": self.notes.revision()}
 
-    def agent(self, user: str, confirm: "DeferringConfirmer") -> Agent:
+    def agent(
+        self, user: str, confirm: "DeferringConfirmer", fallback: bool = False
+    ) -> Agent:
+        """`fallback`: the local model answers when Claude cannot, if there is one
+        (only the API's questions; a check in the worker fails instead)."""
         config = self.config.model_copy(deep=True)
         config.user = user
         tools = build_toolbox(
@@ -298,7 +319,10 @@ class Services:
             confirm=confirm,
             memory=self.notes,
         )
-        return Agent.from_config(config, tools, client=self.client)
+        agent = Agent.from_config(config, tools, client=self.client)
+        if fallback and self.local:
+            agent.model = FallbackModel(agent.model, self.local, self.breaker)
+        return agent
 
 
 def get_services(request: Request) -> Services:
@@ -505,6 +529,7 @@ class Run:
         on_pending: Callable[[PendingOut], None] | None = None,
         late: Callable[[float], None] | None = None,
         trace_id: str | None = None,
+        fallback: bool = False,
     ):
         self.trace_id = trace_id or request_trace_id()
         self.settled = False
@@ -523,7 +548,7 @@ class Run:
             trace_id=self.trace_id,
         )
         self.confirm = DeferringConfirmer(services.pending, user, on_pending)
-        self.agent = services.agent(user, self.confirm)
+        self.agent = services.agent(user, self.confirm, fallback=fallback)
 
     def response(self, answer: Answer) -> AskResponse:
         return AskResponse(
@@ -534,6 +559,7 @@ class Run:
             latency_s=round(answer.latency_s, 3),
             trace_id=self.trace_id,
             pending=self.confirm.kept,
+            degraded=answer.degraded,
         )
 
 
@@ -590,11 +616,18 @@ async def start(settings: Settings) -> Services:
         ),
         AnswerCache(redis, settings.cache_ttl_s),
         redis,
+        local=(
+            OllamaModel(settings.fallback_model, settings.ollama_host)
+            if settings.fallback_model
+            else None
+        ),
     )
 
 
 async def stop(services: Services) -> None:
     await services.client.close()
+    if services.local:
+        await services.local.client.aclose()
     await services.jobs.aclose()
 
 
@@ -697,7 +730,11 @@ def create_app(lifespan=lifespan) -> FastAPI:
         run = None
         try:
             run = await asyncio.to_thread(
-                Run, services, caller.user, late=late_costs(services, spend)
+                Run,
+                services,
+                caller.user,
+                late=late_costs(services, spend),
+                fallback=True,
             )
             answer = await run.agent.arun(body.question, run.trace)
         except Exception:  # the client gets the trace id, the log the details
@@ -766,6 +803,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
                 listener,
                 lambda out: emit("pending", out.model_dump()),
                 late_costs(services, spend),
+                fallback=True,
             )
         except BaseException:
             await settle(services, spend, None)

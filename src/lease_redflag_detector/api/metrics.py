@@ -64,7 +64,8 @@ IN_FLIGHT = Gauge(
 MODEL_CALLS = Counter(
     "model_calls_total",
     "Calls of the agent's model by how they ended: ok, timeout, rate_limit (429), "
-    "server (5xx), connection, other.",
+    "server (5xx), connection, other; skipped: a call Claude was not asked, its "
+    "breaker open after failures (the local model answered).",
     ["provider", "model", "outcome"],
     registry=REGISTRY,
 )
@@ -133,6 +134,18 @@ INTERNAL_ERRORS = Counter(
     ["endpoint"],
     registry=REGISTRY,
 )
+FALLBACKS = Counter(
+    "fallbacks_total",
+    "Calls the local model answered because Claude could not, by why: rate_limit, "
+    "server, timeout, connection, or breaker (Claude skipped after failures).",
+    ["reason"],
+    registry=REGISTRY,
+)
+DEGRADED_ANSWERS = Counter(
+    "degraded_answers_total",
+    "Answers the local model gave a step of, marked degraded.",
+    registry=REGISTRY,
+)
 CHECK_JOBS = Counter(
     "check_jobs_total",
     "Tries of background checks by how they ended.",
@@ -190,8 +203,9 @@ class TraceMetrics:
         if kind == "request":
             self.model = event.get("model") or self.model
         elif kind == "model":
-            self.model_call(event["latency_s"], "ok")
-            COST.labels(self.model).inc(event["cost_usd"])
+            model = event.get("model") or self.model  # the local one in a fallback
+            self.model_call(event["latency_s"], "ok", model)
+            COST.labels(model).inc(event["cost_usd"])
         elif kind == "model_timeout":
             self.model_call(None, "timeout")
             COST.labels(self.model).inc(event["cost_usd"])
@@ -209,15 +223,29 @@ class TraceMetrics:
             self.guardrail(event)
         elif kind == "guardrail_error":
             GUARDRAIL_EVENTS.labels("answer", "unchecked").inc()
+        elif kind == "fallback":
+            # The failed call of Claude, which the alert of its errors counts: the
+            # fallback took it before the loop could see it as a model_error. One the
+            # breaker skipped counts too (skipped): while it is open Claude is asked
+            # once a minute, and the alert must not fall quiet for lack of calls.
+            reason = event["reason"]
+            self.model_call(None, "skipped" if reason == "breaker" else reason)
+            FALLBACKS.labels(reason).inc()
+            COST.labels(self.model).inc(event.get("cost_usd", 0.0))
         elif kind == "stop":
             ANSWERS.labels(event["reason"], "no").inc()
+            if event.get("degraded"):
+                DEGRADED_ANSWERS.inc()
         elif kind == "cache_hit":
             ANSWERS.labels("final", "yes").inc()  # only final answers are cached
 
-    def model_call(self, seconds: float | None, outcome: str) -> None:
-        MODEL_CALLS.labels(provider(self.model), self.model, outcome).inc()
+    def model_call(
+        self, seconds: float | None, outcome: str, model: str | None = None
+    ) -> None:
+        model = model or self.model
+        MODEL_CALLS.labels(provider(model), model, outcome).inc()
         if seconds is not None:
-            MODEL_SECONDS.labels(provider(self.model)).observe(seconds)
+            MODEL_SECONDS.labels(provider(model)).observe(seconds)
 
     @staticmethod
     def stage(event: dict) -> None:

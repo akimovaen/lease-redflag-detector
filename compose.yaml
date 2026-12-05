@@ -16,6 +16,12 @@ x-app: &app
     DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-0.20}
     CACHE_TTL_S: ${CACHE_TTL_S:-43200}
     REDIS_URL: redis://redis:6379/0
+    # Ollama runs on this machine, not in a container: on a Mac a container has no
+    # GPU. Empty FALLBACK_MODEL in .env turns the local model off.
+    FALLBACK_MODEL: ${FALLBACK_MODEL-qwen3:8b}
+    OLLAMA_HOST: http://host.docker.internal:11434
+  extra_hosts:
+    - "host.docker.internal:host-gateway" # on Linux too
   volumes:
     - agent-data:/app/data/agent # queue, notes, actions waiting, traces
     - hf-cache:/home/app/.cache/huggingface

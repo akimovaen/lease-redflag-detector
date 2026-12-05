@@ -89,6 +89,7 @@ class Trace:
         return self.add(
             "model",
             step=step,
+            model=model,  # the one that answered: the local one in a fallback
             final_only=final_only,
             text=reply.text,
             tool_calls=[{"name": c.name, "args": c.args} for c in reply.tool_calls],

@@ -131,6 +131,12 @@ UNAVAILABLE = (
 
 # Shown to the lawyer when the model gave no answer at all.
 NO_ANSWER = "Запит не завершено ({reason}), відповіді немає. Спробуйте звузити питання."
+# Put before an answer the local model gave a step of (`agent/fallback.py`).
+DEGRADED = (
+    "Claude зараз недоступний, тому відповідь дала резервна локальна модель: вона "
+    "слабша і не робить повної перевірки договору. Перевірте відповідь уважно або "
+    "повторіть питання пізніше.\n\n"
+)
 # Given instead of an answer to a question that looks like an instruction to the model.
 BLOCKED_ANSWER = (
     "Питання схоже на інструкцію для моделі ({kinds}), тож я його не виконую. "
@@ -227,6 +233,10 @@ class Reply:
     input_tokens: int = 0
     output_tokens: int = 0
     stop_reason: str | None = None
+    model: str | None = None  # the model that answered, if not the agent's own
+    fallback: str | None = None  # why the local model answered (`agent/fallback.py`)
+    # The tokens Claude's failed call was counted for before the local model answered.
+    failed_usage: tuple[int, int] = (0, 0)
 
 
 # Gets the step and each piece of text the model writes, as it comes; may be a
@@ -285,6 +295,7 @@ class Answer:
     latency_s: float
     trace: Trace = field(repr=False)
     question: str  # as the model got it, masked
+    degraded: bool = False  # a step was answered by the local model
 
 
 class AnthropicModel:
@@ -465,6 +476,7 @@ class Agent:
         start = self.clock()
         deadline = start + self.limits.request_timeout_s
         question, found = mask(question)
+        first = len(trace.events)  # a conversation's trace holds the earlier questions
         trace.add(
             "request",
             question=question,
@@ -527,6 +539,9 @@ class Agent:
         def finish(text: str, reason: StopReason, steps: int) -> Answer:
             latency = self.clock() - start
             text = text.strip() or NO_ANSWER.format(reason=reason)
+            degraded = any(e["kind"] == "fallback" for e in trace.events[first:])
+            if degraded:
+                text = DEGRADED + text
             text, images = strip_images(text)
             unknown = []
             if allowed is not None:
@@ -547,8 +562,11 @@ class Agent:
                 pii=dict(found) or None,
                 cost_usd=round(trace.cost_usd, 6),
                 latency_s=round(latency, 3),
+                degraded=degraded or None,
             )
-            return Answer(text, reason, steps, trace.cost_usd, latency, trace, question)
+            return Answer(
+                text, reason, steps, trace.cost_usd, latency, trace, question, degraded
+            )
 
         for step in range(1, self.limits.max_steps + 1):
             forced = forced or self.limit(step, trace.cost_usd, estimate, deadline)
@@ -598,8 +616,23 @@ class Agent:
             except self.model.errors as e:
                 trace.add("model_error", step=step, error=f"{type(e).__name__}: {e}")
                 return finish("", StopReason.MODEL_ERROR, step)
+            if reply.fallback:
+                spent_in, spent_out = reply.failed_usage
+                trace.charge(
+                    "fallback",
+                    cost_usd(self.model.name, spent_in, spent_out) or 0.0,
+                    step=step,
+                    reason=reply.fallback,
+                    model=reply.model,
+                    input_tokens=spent_in,
+                    output_tokens=spent_out,
+                )
             event = trace.model_call(
-                step, self.model.name, reply, self.clock() - began, bool(forced)
+                step,
+                reply.model or self.model.name,
+                reply,
+                self.clock() - began,
+                bool(forced),
             )
             estimate = event["cost_usd"]
             messages.append({"role": "assistant", "content": reply.content})

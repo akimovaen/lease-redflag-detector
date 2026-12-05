@@ -11,6 +11,8 @@ is kept for `CACHE_TTL_S` and only if it can be given again as it is (`cacheable
 - no tool failed: it may work next time;
 - the registry said which leases the user sees: without it the answer names only the
   leases of the question (`guardrail_error`), and the next try may name them all;
+- Claude answered every step: an answer of the local model (`fallback`) is weaker,
+  and the same question should get Claude's once it is back;
 - no tool with a side effect was called and no action waits for the lawyer: a cached
   answer would say a request was made or waits, while nothing would be done.
 Confirmations are never cached. Two equal questions at the same moment both go to the
@@ -221,7 +223,7 @@ def cacheable(stop_reason: str, pending: list, events: list[dict]) -> bool:
     if stop_reason != "final" or pending:
         return False
     for e in events:
-        if e["kind"] in {"model_timeout", "model_error", "guardrail_error"}:
+        if e["kind"] in {"model_timeout", "model_error", "guardrail_error", "fallback"}:
             return False
         if e["kind"] == "tool" and (e["is_error"] or e["name"] in SIDE_EFFECTS):
             return False
