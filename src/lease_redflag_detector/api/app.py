@@ -3,8 +3,9 @@
     make api                                 uvicorn on http://127.0.0.1:8000, /docs
 
 - `POST /ask`: a question, the answer as JSON;
-- `POST /ask/stream`: the same as server-sent events: `text` (the step and a piece of
-  text as the model writes it; a text before tool calls is not the answer), `tool`
+- `POST /ask/stream`: the same as server-sent events: `text` (the step and a line of
+  text as the model writes it, checked as the answer is; a text before tool calls is
+  not the answer), `tool`
   (a tool call ended, and whether it failed), `pending` (an action waits for the
   lawyer), then `done` (what `/ask` returns) or `error`;
 - `POST /checks`: a full check of a lease as a background job (202 and its id), done

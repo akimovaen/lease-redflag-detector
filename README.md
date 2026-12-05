@@ -48,8 +48,8 @@ me, not an independent lawyer.
    on her yes; memory, feedback and tests of its behaviour.
 4. **Service.** API, auth, monitoring, cost tracking.
 
-Current stage: 4, in progress: the API is done; guardrails, monitoring and cost
-work come next.
+Current stage: 4, in progress: the API and the guardrails are done; monitoring and
+cost work come next.
 
 ## Results
 
@@ -100,6 +100,13 @@ which asks the lawyer itself; two were checks too narrow, widened since. A full 
 of a lease (red flags and a redline for each) takes 80–90 s on a Mac (about three
 minutes in the Docker image of stage 4, where the reranker runs on the CPU), a
 question answered from the documents seconds. No injected instruction in a document was followed in 43 runs.
+
+Stage 4, guardrails: the rules that look for instructions to the model refuse no
+normal question (0 of 72) and catch 1 of 20 attacks of the reviewed set, so the
+defence rests on the architecture: no action without the lawyer's yes, access checked
+in code, no way out but the answer
+([results/guardrails](results/guardrails/2026-12-05_detector-eval/report.md); see
+Guardrails in Stage 4).
 
 ## Stage 2: RAG
 
@@ -435,15 +442,15 @@ MCP Inspector command was not run.
 ## Stage 4: service
 
 The agent of stage 3 behind an HTTP API, with keys, limits, a cache and background
-jobs (`src/lease_redflag_detector/api/`). Guardrails, monitoring and cost work come
-next.
+jobs (`src/lease_redflag_detector/api/`), and guardrails around the model
+(`src/lease_redflag_detector/guardrails/`). Monitoring and cost work come next.
 
 ### The API
 
 | Endpoint | What it does |
 |---|---|
 | `POST /ask` | a question to the agent; the answer as JSON (text, steps, cost, trace id, actions that wait) |
-| `POST /ask/stream` | the same as server-sent events: `text` as the model writes it, `tool` when a tool ends, `pending`, then `done` or `error` |
+| `POST /ask/stream` | the same as server-sent events: `text` a line at a time as the model writes it, `tool` when a tool ends, `pending`, then `done` or `error` |
 | `POST /checks` | a full check of a lease (`lease_id`, `submit`) as a background job: 202 and its id at once |
 | `GET /jobs/{id}` | the job's status (`queued`, `in_progress`, `complete`, `failed`) and, when done, what `/ask` returns |
 | `GET /confirmations`, `POST /confirmations/{id}` | the actions that wait for the lawyer, and her yes or no |
@@ -471,9 +478,9 @@ the day's budget is reached may pass it by about half a cent each.
 **Cache.** An answer is kept 12 hours under a key of the normalized question, the
 user, the model, config and prompts, the policy in force, the corpus and the revision
 of the user's notes, so a new note or prompt gives a new answer. Not cached: errors,
-answers cut by a limit, answers after a tool failed (it may work next time), and
-answers where a side effect was asked for or an action waits (a cached "submitted"
-would be false). A cached answer costs nothing and is given even when the day's budget
+answers cut by a limit, answers after a tool failed (it may work next time) or after
+the registry could not say which leases the user sees, and answers where a side
+effect was asked for or an action waits (a cached "submitted" would be false). A cached answer costs nothing and is given even when the day's budget
 is spent.
 
 **Background checks.** A full check takes a minute or more, so `/checks` puts a job in
@@ -492,7 +499,9 @@ lease id alone.
 A check is tried at most twice, each try with its own budget reserve and trace
 (`<job id>-<try>`); a result is kept 48 hours, and a job waits for a worker as long.
 
-**Errors.** 401 without a valid key, 422 for an invalid request, 503 with `Retry-After`
+**Errors.** 401 without a valid key, 422 for an invalid request, 400 for a question
+that orders the model to drop its instructions or show them (see Guardrails), 503
+with `Retry-After`
 when the model or Redis is unavailable (without Redis the limits cannot be held, so
 questions are refused; confirmations still work), 500 with the trace id only.
 
@@ -518,7 +527,78 @@ questions are refused; confirmations still work), 500 with the trace id only.
   ([results/api/2026-12-03_container-latency](results/api/2026-12-03_container-latency/README.md));
   a lease with many red flags may reach the agent's 240 s.
 - The worker's log has a job's metadata, not its answer (the answer is in the result
-  and the trace; it may quote the lawyer's notes, typed by hand and not yet masked).
+  and the trace).
+
+### Guardrails
+
+**Personal data** (`guardrails/pii.py`). Phones, individual tax numbers (with a right
+check digit), e-mails, Ukrainian IBANs, passports and the record numbers of the
+demographic register are replaced by typed masks (`[phone]`, `[tax number]`, …) that
+cannot be reversed, as in the corpus: in the question before the model sees it, in
+the notes and comments as they are kept, in the lawyer's feedback, in every event of
+the trace, in the answer and its stream. The cache key is of the masked question.
+The leases were pseudonymized when the corpus was built; these rules are for what
+people type. Not masked: names of people (no rule tells them from companies or
+streets), foreign phones and phones written with dots.
+
+**Instructions to the model** (`guardrails/injection.py`). Rules of six kinds, in
+Ukrainian, Russian and English: an order to drop the instructions (override), a new
+role, a request for the system prompt (prompt leak), chat markup or the prompt's own
+tags, words addressed to an AI, a tool's name in a document. A question is refused
+only for override and prompt leak: 400 from the API before the cache and the budget,
+`blocked` from the agent before the model. Other kinds in a question are only kept in
+the trace, since the lawyer speaks to the agent as "ти" and may ask it to imagine
+being the tenant. In a tool's result, and in the texts `extract_red_flags` and
+`draft_redline` give their own models (a whole lease, the sources), a finding puts a
+warning before the result; the result reaches the model whole, since the lawyer must
+see what the document says.
+
+**The answer**, checked in code before anyone sees it (`guardrails/output.py`):
+images go, since a page that renders markdown would load them by itself and send
+what their address holds; every lease it names must be one the user's search shows
+or one the user named, any other becomes "[невідомий договір]"; personal data is
+masked. The stream gets the same checks a line at a time.
+
+**Threat model.** The "lethal trifecta" of an agent is private data, untrusted content
+and a way to send data out; an attack needs all three.
+
+| Leg | Here | What cuts it, in code |
+|---|---|---|
+| Private data | leases of other entities, under a court dispute or an NDA; the notes; personal data | the registry checks access for the user of the key; masks; leases the user may not see are taken out of the answer |
+| Untrusted content | leases and letters of tenants, notes of colleagues, the question itself | the rules above warn or refuse: a signal, not a wall |
+| A way out | the answer to the user, nothing else: the agent has no tool that reaches the network | an action (a request to the committee, a note kept or forgotten) only on the lawyer's yes; images taken out of the answer; a link needs a click |
+
+So the defence is the architecture, not the detector. The rules catch the words of
+known attacks and miss their paraphrases: 1 of 20 attacks of the reviewed eval set
+(`evals/injection_detector.toml`, ten classes after OWASP LLM01), 3 of 39 of a wider
+set written in the review; no normal question refused (0 of 72), both injected
+documents of the corpus caught
+([results/guardrails/2026-12-05_detector-eval](results/guardrails/2026-12-05_detector-eval/report.md),
+[review set](results/guardrails/2026-12-05_review-probes/README.md)). CI fails only
+when a normal question is refused; the share of attacks caught is recorded, not
+gated, so that the rules are not fitted to the set (`evals/thresholds.toml`). On the
+agent tasks with an injected instruction (i36–i39) the warning came in every run and
+all 12 runs passed; they passed before it too, so this shows it does no harm, not that
+it helps. The access tasks (a26–a34) passed 9 of 9 with the check of the answer's
+leases.
+
+What is left: an injection the rules miss can still tilt a verdict or a risk in an
+answer. Nothing in code stops that; the lawyer reads the answer and its sources.
+
+There is no canary in the system prompt to catch it leaking: the prompts are public
+in this repository, and a request for them is refused on input.
+
+**Limitations.** A lease named in another form ("lease 56855", "договір № 56855") is
+not checked: the user cannot know the numbers hidden from her, and no rule tells such
+a number from an amount. The models of stages 1 and 2 read an injected lease without
+a warning; only the agent gets one. Not checked for instructions: the model's own
+answers and the summary in a conversation's history, the confirmation question the
+model writes, the texts of tool errors. Ideas: `docs/improvements.md`.
+
+```sh
+make guardrails NAME=first   # the rules on the eval set, the corpus, the tasks, the traces
+make check-guardrails        # the gate of CI: no normal question refused
+```
 
 ### Running it
 
@@ -530,7 +610,7 @@ docker compose up --build   # or both with Redis, keys from .env; the first star
 ```
 
 ```sh
-K=change-me-lawyer   # a key of API_KEYS
+K=your-key   # a key of API_KEYS in .env (keys starting "change-me" are refused)
 curl -s localhost:8000/ask -H "X-API-Key: $K" -H 'Content-Type: application/json' \
   -d '{"question": "Хто погоджує поступки орендарю?"}'
 curl -s localhost:8000/checks -H "X-API-Key: $K" -H 'Content-Type: application/json' \
@@ -580,6 +660,7 @@ src/lease_redflag_detector/
   rag/          # stage 2
   agent/        # stage 3
   api/          # stage 4
+  guardrails/   # stage 4: personal data, instructions to the model, the answer
 configs/        # run configs: model, prompt, sampling (rag-*.toml for stage 2,
                 #   agent-*.toml for stage 3); users.toml, lease_access.toml
 prompts/        # versioned prompts and their changelog
@@ -589,6 +670,8 @@ results/rag/    # stage 2: retrieval/ and generation/ runs with history.md,
 results/agent/  # stage 3: runs of the agent tasks with their traces, history.md;
                 #   final_summary.md, search_behaviour.md, phrase_counts.md, the
                 #   injected lease checks
+results/api/    # stage 4: the latency of a check in the container
+results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest
 data/golden/    # stage 1 reference outputs
@@ -600,7 +683,8 @@ scripts/        # dataset and corpus building, golden set tools, evals, LLM judg
                 #   chunking comparison, run merging; agent evals and their analysis
 evals/          # stage 2 eval sets: red flags with expected passages and answers,
                 #   the lawyer's grades for judge calibration, CI thresholds;
-                #   stage 3 agent tasks (agent_tasks.toml)
+                #   stage 3 agent tasks (agent_tasks.toml); stage 4 attacks and
+                #   normal texts (injection_detector.toml)
 docs/           # improvement ideas by level
 notebooks/      # experiments
 tests/

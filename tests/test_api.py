@@ -488,6 +488,7 @@ def test_what_may_be_cached():
     assert not cacheable("final", [], [{**ok[0], "is_error": True}])
     assert not cacheable("final", [], [{**ok[0], "name": "remember"}])
     assert not cacheable("final", [], [{"kind": "model_timeout"}])
+    assert not cacheable("final", [], [{"kind": "guardrail_error"}])  # registry down
 
 
 def test_over_the_requests_a_minute_gets_429_with_retry_after(tmp_path):
