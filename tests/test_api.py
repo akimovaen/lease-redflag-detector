@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import datetime
+import json
 import logging
 import signal
 import time
@@ -395,6 +396,21 @@ def test_the_same_question_is_answered_from_the_cache_without_the_model(tmp_path
     assert len(services.models) == 1  # the second never reached a model
     # Another user has other rights and notes: not the same answer.
     assert not ask(api, headers=HEAD).json()["cached"]
+
+
+def test_questions_that_differ_in_a_phone_only_are_one_question_masked(tmp_path):
+    services = FakeServices(tmp_path, final("Договір чинний."))
+    api = client(services)
+    first = ask(api, "Орендар з тел. 050 386 76 58: чинний договір?").json()
+    second = ask(api, "Орендар з тел. 067 123 45 67: чинний договір?").json()
+    assert not first["cached"] and second["cached"]
+    [model] = services.models
+    assert model.question == "Орендар з тел. [phone]: чинний договір?"
+    path = services.traces / f"{second['trace_id']}.jsonl"
+    [hit] = [json.loads(line) for line in path.read_text().splitlines()]
+    assert hit["kind"] == "cache_hit" and hit["pii"] == {"phone": 1}
+    traces = "".join(p.read_text() for p in services.traces.glob("*.jsonl"))
+    assert "[phone]" in traces and "386 76 58" not in traces and "45 67" not in traces
 
 
 def test_a_new_prompt_or_a_new_note_is_a_new_answer(tmp_path):

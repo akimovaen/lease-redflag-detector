@@ -184,3 +184,12 @@ def test_each_lease_is_asked_about_once_per_call(tmp_path):
     for topic in ("indexation_limited", "tenant_break_option", "landlord_repairs"):
         mem.store.add(f"Нотатка про {topic}.", "lawyer", ENTITY_A, VERSION, OPEN, topic)
     assert len(mem.notes()) == 3 and asked == [OPEN]
+
+
+def test_a_note_is_kept_masked(tmp_path):
+    store = NoteStore(tmp_path / "memory.db")
+    note, _ = store.add(
+        "Директор орендаря: тел. 050 386 76 58.", "lawyer", ENTITY_A, VERSION
+    )
+    assert note.text == "Директор орендаря: тел. [phone]."
+    assert store.get(note.id).text == note.text

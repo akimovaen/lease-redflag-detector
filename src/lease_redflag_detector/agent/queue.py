@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from lease_redflag_detector.guardrails.pii import mask
+
 ROOT = Path(__file__).resolve().parents[3]
 QUEUE = ROOT / "data" / "agent" / "queue.db"
 
@@ -223,7 +225,9 @@ class ApprovalQueue:
         return self.get(request_id), True
 
     def decide(self, request_id: str, status: str, by: str, comment: str = "") -> None:
-        """A person's decision on a pending request."""
+        """A person's decision on a pending request; the comment is kept masked
+        (`guardrails/pii.py`), since it is typed by hand and shown again."""
+        comment = mask(comment)[0]
         if status not in DECISIONS:
             raise ValueError(f"status must be one of {', '.join(DECISIONS)}")
         with self.transaction() as db:

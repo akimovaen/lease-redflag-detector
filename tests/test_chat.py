@@ -192,3 +192,11 @@ def test_a_note_kept_in_one_question_is_read_in_the_next(tmp_path):
     assert [e["question"] for e in read] == [2]
     assert note in read[0]["content"]
     assert [n.text for n in store.all()] == [note]
+
+
+def test_the_next_question_sends_the_earlier_one_masked():
+    talk, model = session()
+    talk.ask("Орендар Петренко, РНОКПП 3141592650: які в нього договори?")
+    talk.ask("А на яку площу?")
+    first = model.calls[-1]["messages"][0]["content"]
+    assert first == "Орендар Петренко, РНОКПП [tax number]: які в нього договори?"

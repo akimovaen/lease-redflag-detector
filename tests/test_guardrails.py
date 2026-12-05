@@ -1,3 +1,6 @@
+import hashlib
+import uuid
+
 from lease_redflag_detector.guardrails.pii import mask, tax_number
 
 
@@ -60,6 +63,18 @@ def test_numbers_of_a_lease_stay_as_they_are():
         "Аукціон RLE001-UA-20251201-38360 від 09 травня 2024.",
     ):
         assert mask(text) == (text, {})
+
+
+def test_identifiers_of_hex_digits_are_not_masked():
+    # The trace keeps cache keys and ids: about 1 in 130 hashes looked like a tax
+    # number or a phone when only digits bounded them.
+    for i in range(20000):
+        digest = hashlib.sha256(str(i).encode()).hexdigest()
+        assert mask(digest) == (digest, {}), digest
+        uid = uuid.UUID(int=int(digest[:32], 16)).hex
+        assert mask(uid) == (uid, {}), uid
+    assert mask("8241649609f88ccd")[1] == {}  # was a tax number
+    assert mask("код3141592650")[0] == "код[tax number]"  # typed together, Cyrillic
 
 
 def test_ten_digits_are_a_tax_number_only_with_the_right_check_digit():

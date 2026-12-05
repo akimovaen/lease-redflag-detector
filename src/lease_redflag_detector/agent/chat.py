@@ -142,7 +142,8 @@ class Session:
         self.compress(trace)
         state = getattr(self.agent.tools, "state", lambda: "")()
         answer = self.agent.run(question, trace, self.history(), state)
-        self.turns.append((question, answer.text))
+        # The masked question: the next ones send it to the model again.
+        self.turns.append((answer.question, answer.text))
         self.cost_usd += answer.cost_usd
         self.events += trace.events
         return answer
@@ -200,7 +201,7 @@ def main() -> None:
                 notes,
                 user,
                 session.asked,
-                question,
+                answer.question,
                 answer.text,
                 str(path.relative_to(ROOT)),
             )

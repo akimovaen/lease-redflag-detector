@@ -172,6 +172,13 @@ def test_only_a_person_decides_and_only_on_a_pending_request(tmp_path):
     assert queue.history("R-0001")[-1]["comment"] == "Не погоджуємо 30 днів."
 
 
+def test_a_comment_on_a_decision_is_kept_masked(tmp_path):
+    queue = ApprovalQueue(tmp_path / "queue.db")
+    queue.create(LEASE, "key", [], "lawyer")
+    queue.decide("R-0001", "повернуто", "head", "Узгодити з ним: 0503867658.")
+    assert queue.history("R-0001")[-1]["comment"] == "Узгодити з ним: [phone]."
+
+
 class Generator:
     config = type("C", (), {"model": "fake"})()
 

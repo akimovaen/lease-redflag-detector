@@ -19,7 +19,8 @@ leases stay readable:
   on an ID card, with the date of birth in it.
 
 Not masked: foreign phones, phones written with dots or without the 0 ("38 50 …"),
-since wider rules would take amounts and numbers of documents; and the names of
+since wider rules would take amounts and numbers of documents; digits joined to a
+Latin letter, which belong to identifiers such as the hashes in a trace; the names of
 people, which no rule tells from the names of companies or streets (see
 `docs/improvements.md`). Company codes (ЄДРПОУ, eight digits) are not personal data
 and stay. The masks are typed and cannot be reversed, as in the corpus: the agent
@@ -32,9 +33,14 @@ from collections import Counter
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 IBAN = re.compile(r"(?<!\w)UA\d{2}(?:\s?\d){25}(?!\d)", re.IGNORECASE)
+# Digits next to a Latin letter belong to an identifier (a hash, a uuid), not a
+# phone or a tax number; next to a Cyrillic one they may be typed together:
+# "код3141592650".
+NOT_ID = r"(?![A-Za-z\d])"
 # The operator code in brackets with the 0 or after it: "(050)", "+380 (50)".
 PHONE = re.compile(
-    r"(?<![\w+])(?:\+?38[\s-]?)?\(?0\s?\(?\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
+    r"(?<![\w+])(?:\+?38[\s-]?)?\(?0\s?\(?\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}"
+    + NOT_ID
 )
 # Two capital Cyrillic letters and six digits: the old booklet. The letters stand
 # alone, so "ТОВ 123456" is not one, and are not a form of ownership of two letters
@@ -46,7 +52,7 @@ BOOKLET = re.compile(
 ID_CARD = re.compile(r"(?i)\b((?:паспорт|id[\s-]?картк)\w*[^\d\n]{0,30}?)\d{9}(?!\d)")
 # Not inside an identifier of a Prozorro auction: "RLE001-UA-20251201-38360".
 RECORD = re.compile(r"(?<![\w-])\d{8}-\d{5}(?!\d)")
-TEN_DIGITS = re.compile(r"(?<!\d)\d{10}(?!\d)")
+TEN_DIGITS = re.compile(r"(?<![A-Za-z\d])\d{10}" + NOT_ID)
 TAX_WEIGHTS = (-1, 5, 7, 9, 4, 6, 10, 5, 7)
 
 

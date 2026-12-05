@@ -93,6 +93,7 @@ from lease_redflag_detector.api.limits import (
 from lease_redflag_detector.api.limits import (
     unavailable as no_redis,
 )
+from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
@@ -395,7 +396,9 @@ async def from_cache(
     services: Services, caller: Caller, question: str
 ) -> tuple[str, AskResponse | None]:
     """The cache key of the question, and its answer if one is kept; a hit leaves a
-    trace of its own."""
+    trace of its own. The key is of the masked question, which is what the model
+    gets: questions that differ only in a phone or the like have one answer."""
+    question, found = mask(question)
     versions = await asyncio.to_thread(services.cache_versions)
     key = services.cache.key(question, caller.user, versions)
     hit = await services.cache.get(key)
@@ -404,7 +407,12 @@ async def from_cache(
     trace_id = uuid.uuid4().hex
     trace = Trace(services.traces / f"{trace_id}.jsonl")
     await asyncio.to_thread(
-        trace.add, "cache_hit", question=question, user=caller.user, cache_key=key
+        trace.add,
+        "cache_hit",
+        question=question,
+        pii=dict(found) or None,
+        user=caller.user,
+        cache_key=key,
     )
     return key, AskResponse(
         **hit, cost_usd=0.0, latency_s=0.0, trace_id=trace_id, pending=[], cached=True

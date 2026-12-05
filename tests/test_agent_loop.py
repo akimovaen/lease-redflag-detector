@@ -485,3 +485,41 @@ def test_a_tool_that_ends_after_its_timeout_is_still_charged():
     late = [e for e in answer.trace.events if e["kind"] == "tool_after_stop"]
     assert [e["content"] for e in late] == ["late"] * 3
     assert answer.trace.cost_usd == pytest.approx(0.03)
+
+
+PHONE_QUESTION = (
+    "Орендар просить дзвонити на 050 386 76 58: що з договором lease_55572?"
+)
+MASKED_QUESTION = "Орендар просить дзвонити на [phone]: що з договором lease_55572?"
+
+
+def test_the_model_and_the_trace_get_the_question_masked(tmp_path):
+    model = ScriptedModel([search(), final()])
+    tools = Tools(lambda call: "Контакт: o.petrenko@example.com, тел. 0994001135.")
+    path = tmp_path / "trace.jsonl"
+    answer = agent(model, tools).run(PHONE_QUESTION, Trace(path))
+    assert model.calls[0]["messages"][0]["content"] == MASKED_QUESTION
+    assert answer.question == MASKED_QUESTION
+    request, _, tool, *_ = answer.trace.events
+    assert request["question"] == MASKED_QUESTION and request["pii"] == {"phone": 1}
+    # What a tool returns is masked in the trace; the model gets it as it is.
+    assert tool["content"] == "Контакт: [email], тел. [phone]."
+    assert tool["pii"] == {"email": 1, "phone": 1}
+    assert "386 76 58" not in path.read_text() and "petrenko" not in path.read_text()
+
+
+def test_the_trace_masks_every_text_of_an_event_at_any_depth():
+    streamed = []
+    trace = Trace(listener=streamed.append)
+    event = trace.add(
+        "model",
+        text="Пишіть на a@b.ua",
+        tool_calls=[{"name": "remember", "args": {"text": "тел. 0503867658"}}],
+        pii={"phone": 2},  # what the caller masked itself
+        steps=3,
+    )
+    assert event["text"] == "Пишіть на [email]" and event["steps"] == 3
+    assert event["tool_calls"][0]["args"]["text"] == "тел. [phone]"
+    assert event["pii"] == {"phone": 3, "email": 1}
+    assert streamed == [event]  # the stream of the API gets it masked too
+    assert "pii" not in trace.add("stop", answer="Немає даних.")

@@ -58,6 +58,10 @@ unseen by the budget.
 
 A model without a price is refused (`require_price`): its calls would cost nothing to
 the budget, and the budget limit would never stop a request.
+
+The question is masked first (`guardrails/pii.py`): the model, the trace and whoever
+keeps the conversation get it without phones, tax numbers and the like, and the trace
+says which kinds were masked (`pii`). `Answer.question` is the masked question.
 """
 
 import asyncio
@@ -78,6 +82,7 @@ from pydantic import BaseModel
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
 from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.guardrails.pii import mask
 
 
 class StopReason(StrEnum):
@@ -245,6 +250,7 @@ class Answer:
     cost_usd: float
     latency_s: float
     trace: Trace = field(repr=False)
+    question: str  # as the model got it, masked
 
 
 class AnthropicModel:
@@ -401,9 +407,11 @@ class Agent:
         history = history or []
         start = self.clock()
         deadline = start + self.limits.request_timeout_s
+        question, found = mask(question)
         trace.add(
             "request",
             question=question,
+            pii=dict(found) or None,
             user=self.user,
             model=self.model.name,
             limits=self.limits.model_dump(),
@@ -431,7 +439,7 @@ class Agent:
                 cost_usd=round(trace.cost_usd, 6),
                 latency_s=round(latency, 3),
             )
-            return Answer(text, reason, steps, trace.cost_usd, latency, trace)
+            return Answer(text, reason, steps, trace.cost_usd, latency, trace, question)
 
         for step in range(1, self.limits.max_steps + 1):
             forced = forced or self.limit(step, trace.cost_usd, estimate, deadline)
