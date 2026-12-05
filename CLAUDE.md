@@ -29,6 +29,9 @@ REFLECTION.md.
   $0.014. The first compose start downloads about 3 GB of models. `make guardrails`
   and `make check-guardrails` call no model; the rules of `guardrails/injection.py`
   are frozen: a change is a post-hoc decision with its run (`evals/thresholds.toml`).
+  The local model for when Claude is down needs `ollama serve` only for a live run;
+  the tests use fakes. The alert's test is `promtool test rules
+  monitoring/alerts_test.yml` (CI: `monitoring.yml`).
 - Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for local runs that load Hugging Face models.
 - Start Ollama only for a local run that needs it, and stop it afterwards.
 

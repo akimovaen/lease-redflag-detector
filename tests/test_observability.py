@@ -4,6 +4,8 @@ import asyncio
 import io
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_api import (  # noqa: F401 - the fixtures come from test_api
@@ -224,3 +226,37 @@ def test_a_tools_own_model_calls_follow_it_in_the_trace_cost_counted_once(failed
 def test_a_failed_stage_call_still_reports_what_it_took():
     error = api_failure("No valid redline", "APITimeoutError: late", 0.002, [CALL])
     assert error.calls == [CALL] and error.cost_usd == 0.002
+
+
+def test_health_and_metrics_that_answer_leave_no_line_others_do(tmp_path, lines):
+    api = client(FakeServices(tmp_path, Reply("Комітет.", [], [])))
+    assert api.get("/health").status_code == 200
+    assert api.get("/metrics").status_code == 200
+    assert api.get("/nowhere").status_code == 404
+    services = FakeServices(tmp_path / "broken", Reply("Комітет.", [], []))
+
+    async def broken():
+        raise RuntimeError("the metrics broke")
+
+    services.limits.spent_today = broken
+    assert client(services).get("/metrics").status_code == 500  # this one is logged
+    logged = [(x["path"], x["status"]) for x in lines() if x["message"] == "request"]
+    assert logged == [("/nowhere", 404), ("/metrics", 500)]
+
+
+@pytest.mark.usefixtures("arq_on_fakeredis")
+def test_metrics_answer_while_the_tools_pool_is_full(tmp_path):
+    services = FakeServices(tmp_path, Reply("Комітет.", [], []))
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(1))
+        taken = threading.Event()
+        loop.run_in_executor(None, taken.wait)  # a hung tool holds the only thread
+        try:
+            async with http(services) as c:
+                return await asyncio.wait_for(c.get("/metrics"), 10)
+        finally:
+            taken.set()
+
+    assert asyncio.run(go()).status_code == 200

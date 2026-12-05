@@ -702,9 +702,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
         """The metrics of the API and its workers, for Prometheus: no key, since no
         metric holds a user or a key (`api/metrics.py`)."""
         workers = {}
-        try:
-            size = await asyncio.to_thread(retention.size, services.traces)
-            metrics.TRACES_BYTES.set(size)
+        try:  # here, not in a thread: the pool the tools share may be full
+            metrics.TRACES_BYTES.set(retention.size(services.traces))
         except OSError as e:
             log.warning("The traces could not be measured: %s", e)
         try:

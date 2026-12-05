@@ -13,7 +13,8 @@ what happened, never what was asked or answered: the question and the answer are
 the trace, which fewer people read. The text of a line and of an exception is masked
 all the same (`guardrails/pii.py`), since an error may quote what it failed on. The
 API writes one line per request (`request`): its method and path, status, user and
-seconds. A request that breaks is answered here, with its id, and logged with it.
+seconds; not for a `/health` or `/metrics` that answered, which compose and
+Prometheus ask every few seconds and would drown the lawyers' requests. A request that breaks is answered here, with its id, and logged with it.
 
 arq's own lines on a job (taken, done) are written outside the job and have no trace
 id; they name the job, and the worker's `check started` line ties the job to its id.
@@ -34,6 +35,7 @@ TRACE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "trace_id", default=None
 )
 HEADER = b"x-trace-id"
+QUIET = {"/health", "/metrics"}  # no `request` line when they answer 200
 
 log = logging.getLogger("lease_redflag_detector.api")
 
@@ -157,14 +159,15 @@ class TraceIds:
             metrics.IN_FLIGHT.dec()
             metrics.HTTP_REQUESTS.labels(endpoint, str(status)).inc()
             metrics.HTTP_SECONDS.labels(endpoint).observe(seconds)
-            log.info(
-                "request",
-                extra={
-                    "method": scope["method"],
-                    "path": scope["path"],
-                    "status": status,
-                    "user": scope.get("state", {}).get("user"),
-                    "latency_s": round(seconds, 3),
-                },
-            )
+            if not (endpoint in QUIET and status == 200):
+                log.info(
+                    "request",
+                    extra={
+                        "method": scope["method"],
+                        "path": scope["path"],
+                        "status": status,
+                        "user": scope.get("state", {}).get("user"),
+                        "latency_s": round(seconds, 3),
+                    },
+                )
             TRACE_ID.reset(token)

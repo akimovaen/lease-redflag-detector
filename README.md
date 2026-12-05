@@ -48,8 +48,8 @@ me, not an independent lawyer.
    on her yes; memory, feedback and tests of its behaviour.
 4. **Service.** API, auth, monitoring, cost tracking.
 
-Current stage: 4, in progress: the API and the guardrails are done; monitoring and
-cost work come next.
+Current stage: 4, in progress: the API, the guardrails and the monitoring are done;
+cost and latency work comes next.
 
 ## Results
 
@@ -106,7 +106,10 @@ normal question (0 of 72) and catch 1 of 20 attacks of the reviewed set, so the
 defence rests on the architecture: no action without the lawyer's yes, access checked
 in code, no way out but the answer
 ([results/guardrails](results/guardrails/2026-12-05_detector-eval/report.md); see
-Guardrails in Stage 4).
+Guardrails in Stage 4). When Claude is down, a local model (qwen3:8b) answers
+questions, marked as degraded; in a live check both of its answers were wrong
+([results/api/2026-12-05_fallback-check](results/api/2026-12-05_fallback-check/README.md)),
+which is why the mark is there.
 
 ## Stage 2: RAG
 
@@ -442,8 +445,65 @@ MCP Inspector command was not run.
 ## Stage 4: service
 
 The agent of stage 3 behind an HTTP API, with keys, limits, a cache and background
-jobs (`src/lease_redflag_detector/api/`), and guardrails around the model
-(`src/lease_redflag_detector/guardrails/`). Monitoring and cost work come next.
+jobs (`src/lease_redflag_detector/api/`), guardrails around the model
+(`src/lease_redflag_detector/guardrails/`), and the means to watch it: trace ids,
+JSON logs, metrics, an alert and a local model for when Claude is down. Cost and
+latency work comes next.
+
+### Architecture
+
+```mermaid
+flowchart LR
+    lawyer(["Lawyer: curl, a page"])
+    subgraph api["API process, FastAPI"]
+        mw["Middleware: trace id, JSON log line, HTTP metrics"]
+        guard_in["Guardrails on the question: personal data masked, orders to the model refused"]
+        limits["Limits per key, cache of answers"]
+        loop["Agent loop"]
+        guard_out["Checks of the answer and its stream: images, leases, personal data"]
+        metrics_ep["GET /metrics"]
+    end
+    subgraph models["Models"]
+        claude["Claude Haiku, Anthropic API"]
+        ollama["qwen3:8b in Ollama on the host, when Claude is down"]
+    end
+    subgraph tools["Tools"]
+        search["search_corpus: e5 and a reranker, local"]
+        registry["Lease registry: own MCP server, access by user"]
+        stages["extract_red_flags, draft_redline: models of stages 1 and 2"]
+        stores["Notes, approval queue, actions waiting: SQLite"]
+    end
+    redis[("Redis: limits, cache, arq queue, workers' metrics")]
+    worker["Worker, arq: full checks, cleaning of traces"]
+    traces[("Traces, data/agent/traces")]
+    prom["Prometheus, yours: monitoring/alerts.yml"]
+
+    lawyer -->|"/ask, /ask/stream, /checks"| mw
+    mw -->|"a question"| guard_in --> limits
+    mw -->|"/checks: a lease id"| limits
+    limits -->|"a question"| loop
+    limits -->|"a check, queued"| redis
+    limits <--> redis
+    loop -->|"FallbackModel"| claude
+    loop -.->|"429, 5xx, timeout, connection"| ollama
+    loop --> search & registry & stages & stores
+    stages --> claude
+    loop --> guard_out --> lawyer
+    loop --> traces
+    redis --> worker
+    worker -->|"the same agent and tools, Claude only"| claude
+    worker --> traces
+    worker -->|"snapshot of metrics"| redis
+    prom -->|"scrape"| metrics_ep
+    metrics_ep --> redis
+```
+
+A question goes through the API alone; a full check (`/checks`) names only a lease, so
+it passes the limits but not the guardrails of a question, and is queued in Redis and
+run by a worker, with the same agent and tools but Claude only. Everything the
+lawyer reads, the stream too, passes the checks of the answer. Prometheus is not part
+of the project: it reads `/metrics`, where the API adds the workers' snapshots to its
+own.
 
 ### The API
 
@@ -454,6 +514,7 @@ jobs (`src/lease_redflag_detector/api/`), and guardrails around the model
 | `POST /checks` | a full check of a lease (`lease_id`, `submit`) as a background job: 202 and its id at once |
 | `GET /jobs/{id}` | the job's status (`queued`, `in_progress`, `complete`, `failed`) and, when done, what `/ask` returns |
 | `GET /confirmations`, `POST /confirmations/{id}` | the actions that wait for the lawyer, and her yes or no |
+| `GET /metrics` | the metrics of the API and its workers, for Prometheus; no key (see Observability) |
 | `GET /health` | |
 
 Who asks is the user of the API key (`X-API-Key`; `API_KEYS=key:user,…` in `.env`, with
@@ -600,6 +661,65 @@ make guardrails NAME=first   # the rules on the eval set, the corpus, the tasks,
 make check-guardrails        # the gate of CI: no normal question refused
 ```
 
+### Observability
+
+**Trace ids.** Every HTTP request gets one, made by the server: every response carries
+it in `X-Trace-Id` (a 401, 422 or 429 too), the agent's trace file is named by it, and
+every event of the trace and every log line written while the request runs holds it.
+A check has its own, `<job id>-<try>`; the request that queued it logs the link
+(`check queued`). The model calls that `extract_red_flags` and `draft_redline` make
+themselves are events of their own (`tool_model`): time, tokens, attempts, cost, and
+for a redline the search apart from the model. On a Mac the search took 0.2 s of each
+redline and the model 13–17 s
+([results/api/2026-12-05_trace-id-check](results/api/2026-12-05_trace-id-check/README.md)).
+
+**Logs** are JSON lines on stdout, uvicorn's and arq's too: the time, the level, the
+message, the trace id and fields such as the path, the status, the user and the
+seconds of a request (`request`, one line each, but none for a `/health` or
+`/metrics` that answered: compose and Prometheus ask every few seconds). They hold metadata, never the question
+or the answer, and their text is masked like the trace's: an error may quote what it
+failed on.
+
+**Metrics** (`GET /metrics`, Prometheus's format, no key: no metric has a user or a key
+as a label):
+
+| Metric | What it counts |
+|---|---|
+| `http_requests_total`, `http_request_seconds`, `requests_in_flight` | requests by route template and status, their seconds |
+| `model_calls_total`, `model_call_seconds` | calls of the agent's model by provider and outcome: ok, timeout, rate_limit, server, connection, other, skipped |
+| `tool_calls_total`, `tool_seconds`, `stage_seconds` | tools by outcome; extraction, the redline's search and its model |
+| `guardrail_events_total`, `pii_masked_total` | blocked, noted, warned, image_removed, lease_removed, unchecked; masks by kind |
+| `answers_total`, `degraded_answers_total`, `fallbacks_total` | answers by stop reason and cache; the local model's |
+| `cost_usd_total` | dollars by model |
+| `refused_total`, `internal_errors_total` | limits (minute, budget, redis); requests that broke, a stream included |
+| `check_queue_depth`, `check_jobs_total`, `budget_spent_usd_today`, `traces_bytes`, `traces_deleted_total` | saturation: the queue, the checks by outcome, the day's dollars, the disk |
+
+The worker serves no HTTP: it puts a snapshot in Redis after every check and every 30
+seconds, and `/metrics` adds the live ones, labelled `process="worker"`.
+
+**The alert** `ClaudeErrorsHigh` (`monitoring/alerts.yml`) fires when more than a fifth
+of the calls of Claude fail, over two minutes and held for five, out of at least five
+calls; `monitoring/alerts_test.yml` fires it on made-up histories (promtool, in CI),
+and [monitoring/README.md](monitoring/README.md) is its runbook.
+
+**When Claude is down** (`agent/fallback.py`): a call Claude fails after the SDK's own
+repeats (429, 5xx, its time limit, a broken connection) goes to qwen3:8b through
+Ollama, with only the tools that read: search, the registry, the notes. The answer has
+`degraded: true` and says so in its first sentence; it is not cached. After three
+failures in a row a breaker skips Claude for a minute. A 400, 401 or 403 does not fall
+back: questions get 503 and the alert fires. Only `/ask` and `/ask/stream` fall back;
+a check fails honestly and can be run again. The local model is weaker: in a live
+check both of its answers were wrong
+([results/api/2026-12-05_fallback-check](results/api/2026-12-05_fallback-check/README.md)).
+It gets what is left of the call's time, so it helps most when Claude fails fast; a
+Claude that does not answer at all spends most of that time on the SDK's own time
+limit. A stream may show the start of Claude's text before the local model's; the
+final answer (`done`) is the local model's alone.
+
+**Traces** are kept `TRACE_KEEP_DAYS` days (7, two at least: an action waits 48 hours
+and names its trace); the worker deletes older ones every hour. With no worker running
+nothing is deleted, and `traces_bytes` shows the folder grow.
+
 ### Running it
 
 ```sh
@@ -607,7 +727,14 @@ make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_U
 make worker     # the background checks, on the same Redis
 docker compose up --build   # or both with Redis, keys from .env; the first start
                             #   downloads the search models (about 3 GB): about 8 min here
+ollama serve    # the local model, on this machine, only if it should answer when
+                #   Claude is down (FALLBACK_MODEL=qwen3:8b; empty turns it off)
+curl -s localhost:8000/metrics   # what Prometheus would read
 ```
+
+Ollama runs on the host, not in a container: on a Mac a container has no GPU, so the
+model would run on the CPU alone (not measured here). Compose reaches it at
+`host.docker.internal`.
 
 ```sh
 K=your-key   # a key of API_KEYS in .env (keys starting "change-me" are refused)
@@ -661,6 +788,7 @@ src/lease_redflag_detector/
   agent/        # stage 3
   api/          # stage 4
   guardrails/   # stage 4: personal data, instructions to the model, the answer
+monitoring/     # stage 4: the alert, its test and runbook
 configs/        # run configs: model, prompt, sampling (rag-*.toml for stage 2,
                 #   agent-*.toml for stage 3); users.toml, lease_access.toml
 prompts/        # versioned prompts and their changelog

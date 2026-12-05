@@ -24,7 +24,9 @@ MIN_KEEP_DAYS = 2.0  # an action waits 48 hours, a check's result is kept as lon
 
 
 def size(folder: Path) -> int:
-    """The bytes of the traces in the folder now."""
+    """The bytes of the traces in the folder now: a stat of each, milliseconds for a
+    week of them, so the API reads it in its event loop when the metrics are asked
+    for, not in the thread pool the tools share, which a hung tool may fill."""
     total = 0
     for path in folder.glob("*.jsonl") if folder.is_dir() else []:
         try:
