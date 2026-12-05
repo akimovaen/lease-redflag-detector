@@ -7,7 +7,7 @@ RUN ?=
 .PHONY: run extract metrics corpus chunks retrieval redline judge scores calibrate \
 	check check-retrieval check-generation check-fresh check-agent check-guardrails guardrails \
 	evals agent chat agent-evals review \
-	notes candidates promote mcp api worker test lint
+	notes candidates promote mcp api worker bench bench-table test lint
 
 run: extract metrics
 
@@ -99,6 +99,19 @@ api:
 # runs again on the next worker after 310 s).
 worker:
 	uv run python -m lease_redflag_detector.api.worker
+
+# The cost and latency benchmark through the running API (make api, make worker):
+# about $0.15-0.25 a run. BENCH_KEY=... make bench NAME=my-change [REDIS=redis://...]
+# (the API's Redis, REDIS_URL by default; it empties the API's answers before each
+# question); AGENT_CONFIG=... of the API sets what is measured. The key comes from the
+# environment, so that make does not print it.
+bench:
+	uv run python scripts/benchmark.py --name $(NAME) --note "$(NOTE)" --cold \
+		$(if $(REDIS),--redis $(REDIS))
+
+# The before and after table of the benchmark runs (results/bench/README.md), no model.
+bench-table:
+	uv run python scripts/bench_table.py
 
 # A conversation with the agent in the terminal (API calls, about $0.006 a question):
 # make chat [AS_USER=litigator]

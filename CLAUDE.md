@@ -29,6 +29,8 @@ REFLECTION.md.
   $0.011. The first compose start downloads about 3 GB of models. `make guardrails`
   and `make check-guardrails` call no model; the rules of `guardrails/injection.py`
   are frozen: a change is a post-hoc decision with its run (`evals/thresholds.toml`).
+  `make bench` (the running API and worker, `BENCH_KEY` in the environment) costs
+  about $0.15-0.25 a run; `make bench-table` calls no model.
   The local model for when Claude is down needs `ollama serve` only for a live run;
   the tests use fakes. The alert's test is `promtool test rules
   monitoring/alerts_test.yml` (CI: `monitoring.yml`).

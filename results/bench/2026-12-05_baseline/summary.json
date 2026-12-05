@@ -10,6 +10,7 @@
     "failed": 1,
     "degraded": 0,
     "no_trace": 0,
+    "cached": 0,
     "e2e_s": {
       "p50": 7.538,
       "p95": 19.511,
@@ -42,6 +43,7 @@
     "failed": 0,
     "degraded": 0,
     "no_trace": 0,
+    "cached": 0,
     "e2e_s": {
       "p50": 73.079,
       "p95": null,

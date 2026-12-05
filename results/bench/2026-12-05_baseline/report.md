@@ -6,7 +6,7 @@ Commit 59cb82e, 2026-12-05T18:57:53; 3 runs of each request; the answer cache em
 
 | | questions | checks |
 |---|---|---|
-| requests counted (failed, degraded, no trace) | 58 (1, 0, 0) | 9 (0, 0, 0) |
+| requests counted (failed, degraded, no trace, cached) | 58 (1, 0, 0, 0) | 9 (0, 0, 0, 0) |
 | e2e p50, s | 7.538 | 73.079 |
 | e2e p95, s | 19.511 | – |
 | e2e p99, s | 36.162 | – |

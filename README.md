@@ -723,6 +723,72 @@ final answer (`done`) is the local model's alone.
 and names its trace); the worker deletes older ones every hour. With no worker running
 nothing is deleted, and `traces_bytes` shows the folder grow.
 
+### Cost and latency
+
+**How it is measured.** `scripts/benchmark.py` sends a fixed set through the running
+API and worker: twenty questions of the agent tasks that act on nothing, and full
+checks of three leases, short to long (`evals/benchmark.toml`, reviewed before the
+first run), each three times, the answer cache emptied before each question. For a
+question it times the first text the stream shows and the whole answer; for a check,
+from `POST /checks` to the job's end. The trace of every request gives the seconds by
+stage and the tokens. Cost comes from the tokens and the prices of
+`extraction/metrics.py`, checked on 2026-12-05, those of the prompt cache too: a write
+1.25 times the input, a read a tenth. A failed or degraded request is counted apart,
+and p95 and p99 need 20 requests: with nine checks a run, the slowest one is shown
+instead.
+
+**What changed** (`agent-haiku-v6`, which the API runs):
+
+- **The prompt cache.** Every call of the agent marks the end of its system prompt,
+  which the tools come before, and the end of the history: a request reads the prompt
+  another one wrote, and each step reads the steps before it. A redline marks its
+  instructions (`rag-haiku-v6`); its fixed policy points come after sources that
+  differ, so the cache reaches no further. The extraction is not cached: one call per
+  lease, rarely read again within five minutes.
+- **Parallel tools.** The calls of a step that act on nothing run at once, up to
+  four: the redlines of a check take the time of the longest, not the sum. A step with
+  an action still runs in turn.
+
+**Before and after**, the means of two runs each on a Mac
+([results/bench/README.md](results/bench/README.md), each run there):
+
+| | before (`agent-haiku-v4`) | after (`agent-haiku-v6`) | change |
+|---|---|---|---|
+| questions, $ per 1000 | 2.03 | 1.02 | −50 % |
+| questions, e2e p50 | 7.4 s | 7.5 s | 0 % |
+| full checks, $ per 1000 | 13.10 | 11.00 | −16 % |
+| full checks, e2e p50 | 66.1 s | 51.1 s | −23 % |
+
+The aim was 30 % off the cost. Questions got there: almost all of their input is the
+same system prompt and tools, now read from the cache (12,300–12,800 tokens of about
+15,600).
+Checks did not: most of their input is the lease in the extraction and the sources of
+each redline, which differ; and the redlines, started together, miss the cache of
+their instructions that the first writes (`docs/improvements.md`).
+
+**Accepted on the evals.** The agent tasks ran three times on `agent-haiku-v6`: 53, 52
+and 53 of 53, the right tools every time, no action without the lawyer's yes, at
+$3.60–3.71 per 1000 tasks against $4.65–4.88 in stage 3. A fresh stage 2 run on
+`rag-haiku-v6` passed `[fresh]` (verdict 0.92, risk 0.88, every source cited). Only
+then did they become the default (`evals/thresholds.toml`).
+
+**Where a check's time goes** (the medians of the two runs after, seconds summed over
+calls, which may overlap): the redlines' model 35–42 s, the extraction about 13 s, the
+agent's own model about 12 s, the search under 2 s. The next step is in the redlines
+and the extraction, not the agent.
+
+**What it does not show.** The requests ran back to back, so the cache was always
+warm; a lawyer who asks every half hour pays for writing it in the first call of each
+request, and that case was not measured. Two runs a config at most, and the tails
+move: one question failed on an overloaded Anthropic (529), and one check before took
+116 s as the agent drafted a fourth redline.
+
+```sh
+# make api and make worker running, AGENT_CONFIG=… for another config to measure
+BENCH_KEY=… make bench NAME=my-change     # about $0.15-0.25; REDIS=… the API's, if not REDIS_URL
+make bench-table                          # results/bench/README.md, no model
+```
+
 ### Running it
 
 ```sh

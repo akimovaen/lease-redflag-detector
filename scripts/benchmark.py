@@ -4,14 +4,16 @@
     REDIS_URL=redis://localhost:6379/15 RATE_LIMIT_PER_MIN=1000 DAILY_BUDGET_USD=5 \\
         make api                                  # and make worker, the same way
     BENCH_KEY=<a key of API_KEYS> uv run python scripts/benchmark.py --name baseline \\
-        --redis redis://localhost:6379/15 --cold
+        --redis redis://localhost:6379/15 --cold   # or make bench
 
 The requests are those of evals/benchmark.toml: the questions (`POST /ask/stream`,
 timed to the first `text` event and to `done`) and the full checks (`POST /checks`,
 timed to the job's end, read every second), each `repeat` times. The answer cache of
-the API is emptied before every question (`--redis`), so that each one reaches the
-model; the prompt cache of the model is not, since it is what a lawyer asking within
-five minutes gets. With `--cold` the first request, made just after the API started,
+the API is emptied before every question (`--redis`, or REDIS_URL as the API reads
+it: there is no run without it), so that each one reaches the model; an answer that
+still came from it is counted apart. The prompt cache of the model is not emptied,
+since it is what a lawyer asking within five minutes gets; whether a run used it is
+read from the tokens it wrote and read. With `--cold` the first request, made just after the API started,
 is kept apart and out of the figures.
 
 The trace of every request (data/agent/traces/<trace id>.jsonl, the API's on this
@@ -28,6 +30,7 @@ import datetime
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import time
@@ -42,6 +45,7 @@ TASKS = ROOT / "evals" / "agent_tasks.toml"
 TRACES = ROOT / "data" / "agent" / "traces"
 OUT = ROOT / "results" / "bench"
 STAGES = ("agent_model", "tools", "extraction", "redline_search", "redline_model")
+ANSWER_KEY = re.compile(r"cache:[0-9a-f]{64}")  # the API's (`api/limits.py`)
 CHECK_WAIT_S = 600  # a job's own limit is 300 s; the rest is the queue
 MIN_TAIL = 20  # requests, for p95 to differ from the slowest
 
@@ -92,9 +96,13 @@ def summary(rows: list[dict]) -> dict:
     out = {}
     for kind in ("question", "check"):
         mine = [r for r in rows if r["kind"] == kind and not r.get("cold")]
-        # A degraded answer (the local model) or one with no trace to read would
-        # skew the figures: counted apart, left out.
-        got = [r for r in mine if r["ok"] and not r.get("degraded") and r["traced"]]
+        # A degraded answer (the local model), one from the answer cache or one with
+        # no trace to read would skew the figures: counted apart, left out.
+        got = [
+            r
+            for r in mine
+            if r["ok"] and not r.get("degraded") and not r.get("cached") and r["traced"]
+        ]
         if not got:
             continue
         e2e = [r["e2e_s"] for r in got]
@@ -105,6 +113,7 @@ def summary(rows: list[dict]) -> dict:
             "failed": sum(1 for r in mine if not r["ok"]),
             "degraded": sum(1 for r in mine if r["ok"] and r.get("degraded")),
             "no_trace": sum(1 for r in mine if r["ok"] and not r["traced"]),
+            "cached": sum(1 for r in mine if r["ok"] and r.get("cached")),
             "e2e_s": spread(e2e),
             "ttft_s": spread(ttft),
             "cost_per_1000_usd": round(1000 * statistics.mean(cost), 4),
@@ -157,6 +166,7 @@ def ask(client: httpx.Client, question: str) -> dict:
         "steps": done["steps"],
         "stop_reason": done["stop_reason"],
         "degraded": done.get("degraded", False),
+        "cached": done.get("cached", False),
         "trace_id": done["trace_id"],
     }
 
@@ -191,13 +201,24 @@ def check(client: httpx.Client, lease_id: str) -> dict:
     }
 
 
+def prompt_cache(figures: dict) -> str:
+    """ "on" when the model's prompt cache wrote or read anything, as measured."""
+    used = any(
+        figures[kind]["tokens_mean"].get(k)
+        for kind in ("question", "check")
+        if kind in figures
+        for k in ("cache_write", "cache_read")
+    )
+    return "on" if used else "off"
+
+
 def report(name: str, info: dict, figures: dict) -> str:
     lines = [f"# Benchmark: {name}", "", f"{info['note']}".strip(), ""]
     lines += [
         (
             f"Commit {info['commit']}, {info['date']}; {info['repeat']} runs of each "
             "request; the answer cache emptied before each question; prompt caching: "
-            f"{info['prompt_cache']}."
+            f"{prompt_cache(figures)}."
         ),
         "",
         "| | questions | checks |",
@@ -211,7 +232,7 @@ def report(name: str, info: dict, figures: dict) -> str:
         return "–" if d is None else d
 
     for label, keys in (
-        ("requests counted (failed, degraded, no trace)", None),
+        ("requests counted (failed, degraded, no trace, cached)", None),
         ("e2e p50, s", ("e2e_s", "p50")),
         ("e2e p95, s", ("e2e_s", "p95")),
         ("e2e p99, s", ("e2e_s", "p99")),
@@ -225,7 +246,7 @@ def report(name: str, info: dict, figures: dict) -> str:
         if label.startswith("requests"):
             row = [
                 f"{d.get('n', '–')} ({d.get('failed', 0)}, {d.get('degraded', 0)}, "
-                f"{d.get('no_trace', 0)})"
+                f"{d.get('no_trace', 0)}, {d.get('cached', 0)})"
                 for d in (q, c)
             ]
         elif label.startswith("tokens"):
@@ -275,15 +296,23 @@ def main() -> None:
     parser.add_argument("--name", required=True)
     parser.add_argument("--note", default="")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
-    parser.add_argument("--redis", help="the API's Redis, to empty its answer cache")
+    parser.add_argument(
+        "--redis",
+        default=os.environ.get("REDIS_URL"),
+        help="the API's Redis, to empty its answer cache (default: REDIS_URL)",
+    )
     parser.add_argument("--cold", action="store_true")
     parser.add_argument("--only", choices=("questions", "checks"))
     parser.add_argument("--repeat", type=int)
-    parser.add_argument("--prompt-cache", default="off", help="for the report")
     args = parser.parse_args()
     key = os.environ.get("BENCH_KEY")
     if not key:
         raise SystemExit("BENCH_KEY: a key of the API's API_KEYS")
+    if not args.redis:
+        raise SystemExit(
+            "--redis or REDIS_URL: the API's Redis, without which the repeats of a "
+            "question would be answered from its cache"
+        )
     data = tomllib.loads(SET.read_text(encoding="utf-8"))
     tasks = {t["id"]: t for t in tomllib.loads(TASKS.read_text("utf-8"))["task"]}
     repeat = args.repeat or data["repeat"]
@@ -292,14 +321,14 @@ def main() -> None:
     if folder.exists():
         raise SystemExit(f"{folder} exists; choose another name")
 
-    empty_cache = None
-    if args.redis:
-        import redis
+    import redis
 
-        r = redis.Redis.from_url(args.redis)
+    r = redis.Redis.from_url(args.redis)
 
-        def empty_cache():
-            for k in r.scan_iter("cache:*"):
+    def empty_cache():
+        """The API's answers only: a Redis shared with others keeps their keys."""
+        for k in r.scan_iter("cache:*"):
+            if ANSWER_KEY.fullmatch(k.decode()):
                 r.delete(k)
 
     client = httpx.Client(base_url=args.url, headers={"X-API-Key": key}, timeout=600)
@@ -312,8 +341,7 @@ def main() -> None:
     rows = []
     for i, (kind, what, n) in enumerate(plan):
         if kind == "question":
-            if empty_cache:
-                empty_cache()
+            empty_cache()
             got = ask(client, tasks[what]["question"])
         else:
             got = check(client, what)
@@ -340,7 +368,6 @@ def main() -> None:
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         "commit": commit,
         "repeat": repeat,
-        "prompt_cache": args.prompt_cache,
     }
     figures = summary(rows)
     folder.mkdir(parents=True)

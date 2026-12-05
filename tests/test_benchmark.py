@@ -3,6 +3,8 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -89,23 +91,25 @@ def test_the_summary_keeps_the_cold_request_and_failures_apart():
     rows += [{"kind": "question", "ok": False, "e2e_s": None}]
     rows += [row("question", 99.0, 0.0, degraded=True)]  # the local model answered
     rows += [row("question", 0.5, 0.001, traced=False)]  # the API elsewhere
+    rows += [row("question", 0.1, 0.0, cached=True)]  # its answer cache not emptied
     rows += [row("check", 70.0, 0.014), row("check", 90.0, 0.016)]
     got = summary(rows)
     q = got["question"]
     assert q["n"] == 10 and q["failed"] == 1
     # under 20 requests no p95 or p99, which would be the slowest: that is shown
     assert q["e2e_s"]["p95"] is None and q["e2e_s"]["max"] == 10.0
-    assert q["degraded"] == 1 and q["no_trace"] == 1  # counted, not in the figures
+    assert q["degraded"] == q["no_trace"] == q["cached"] == 1  # apart, not in figures
     assert q["e2e_s"]["p50"] == 5.0 and q["cost_per_1000_usd"] == 2.0
     assert got["check"]["cost_per_1000_usd"] == 15.0
     assert got["cold"]["e2e_s"] == 30.0  # not in the figures above
     text = report(
         "x",
-        {"note": "", "commit": "c", "date": "d", "repeat": 3, "prompt_cache": "off"},
+        {"note": "", "commit": "c", "date": "d", "repeat": 3},
         got,
     )
     assert "| $ per 1000 | 2.0 | 15.0 |" in text and "Cold" in text
-    assert "| 10 (1, 1, 1) |" in text and "do not add up" in text
+    assert "| 10 (1, 1, 1, 1) |" in text and "do not add up" in text
+    assert "prompt caching: off." in text  # no cache tokens in these rows
     assert "| tokens uncached in / out |" in text and "their sum" in text
     assert "summed over its calls" in text
 
@@ -176,3 +180,35 @@ def test_the_tail_needs_twenty_requests():
     assert (many["p95"], many["p99"], many["max"]) == (19.0, 20.0, 20.0)
     few = spread([float(v) for v in range(1, 20)])
     assert few["p95"] is few["p99"] is None and few["max"] == 19.0
+
+
+def test_the_prompt_cache_is_read_from_the_tokens():
+    from benchmark import prompt_cache
+
+    tokens = {"input": 5, "output": 1, "cache_write": 0, "cache_read": 0}
+    assert prompt_cache({"question": {"tokens_mean": tokens}}) == "off"
+    warm = {**tokens, "cache_read": 12000}
+    assert (
+        prompt_cache(
+            {"question": {"tokens_mean": tokens}, "check": {"tokens_mean": warm}}
+        )
+        == "on"
+    )
+
+
+def test_a_run_needs_the_apis_redis(monkeypatch):
+    import benchmark
+
+    monkeypatch.setenv("BENCH_KEY", "k")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--name", "x"])
+    with pytest.raises(SystemExit, match="REDIS_URL"):
+        benchmark.main()
+
+
+def test_only_the_apis_answers_are_emptied():
+    from benchmark import ANSWER_KEY
+
+    assert ANSWER_KEY.fullmatch("cache:" + "a1" * 32)
+    for other in ("cache:session", "cache:" + "a1" * 31, "cache:" + "A1" * 32):
+        assert not ANSWER_KEY.fullmatch(other)
