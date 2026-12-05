@@ -105,6 +105,7 @@ def test_the_summary_keeps_the_cold_request_and_failures_apart():
     assert "| $ per 1000 | 2.0 | 15.0 |" in text and "Cold" in text
     assert "| 10 (1, 1, 1) |" in text and "do not add up" in text
     assert "| tokens uncached in / out |" in text and "their sum" in text
+    assert "summed over its calls" in text
 
 
 def test_the_set_is_as_its_header_says():

@@ -195,6 +195,9 @@ class AgentConfig(BaseModel):
     # Anthropic's prompt cache (`cached`): the system prompt with the tools, and the
     # history, each step reading what the steps before it wrote.
     prompt_cache: bool = False
+    # The tool calls of a step run at once (`Agent.run_tools`) when none of them
+    # has a side effect.
+    parallel_tools: bool = False
     sampling: dict[str, str | float | int] = {}
 
     @classmethod
@@ -411,6 +414,7 @@ class Lines:
 
 
 CACHE = {"type": "ephemeral"}  # Anthropic's prompt cache, five minutes
+PARALLEL_TOOLS = 4  # tool calls of one step at once, at most
 
 
 def cached(system: str, messages: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -449,6 +453,7 @@ class Agent:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Any] = asyncio.sleep,
         user: str | None = None,
+        parallel_tools: bool = False,
     ) -> None:
         self.user = user  # who the agent works for, recorded in the trace
         self.model = model
@@ -459,6 +464,7 @@ class Agent:
         self.retries = retries or Retries()
         self.clock = clock
         self.sleep = sleep
+        self.parallel_tools = parallel_tools
         self.runner: asyncio.Runner | None = None  # the event loop of `run`
 
     @classmethod
@@ -476,6 +482,7 @@ class Agent:
             load_prompt(config.stop_prompt),
             config.retries,
             user=config.user,
+            parallel_tools=config.parallel_tools,
         )
 
     def run(
@@ -682,8 +689,39 @@ class Agent:
             if forced or not reply.tool_calls:
                 return finish(reply.text, forced or StopReason.FINAL, step)
 
-            results = []
-            for call in reply.tool_calls:
+            results = await self.run_tools(
+                reply.tool_calls, deadline, step, trace, estimate, tool_names
+            )
+            messages.append({"role": "user", "content": results})
+        raise AssertionError("the last step always answers")  # pragma: no cover
+
+    async def run_tools(
+        self,
+        calls: list[ToolCall],
+        deadline: float,
+        step: int,
+        trace: Trace,
+        estimate: float,
+        tool_names: tuple[str, ...],
+    ) -> list[dict]:
+        """The results of a step's tool calls, in the order the model asked for them.
+
+        With `parallel_tools`, calls that have no side effect run at once, up to
+        `PARALLEL_TOOLS`: three redlines take the time of the longest, not the sum.
+        A step with an action runs its calls one after another, as without it: an
+        action may need what an earlier call of the step made. Each call is checked
+        against the limits when it starts, so calls started together may go over the
+        budget of the request by up to `PARALLEL_TOOLS` tools, not one. A call is
+        traced as soon as it ends, in the order the calls end: a request stopped in
+        the middle of a step still counts what the ended ones spent and did."""
+        parallel = self.parallel_tools and not any(
+            self.tools.side_effect(call.name) for call in calls
+        )
+        gate = asyncio.Semaphore(PARALLEL_TOOLS if parallel else 1)
+
+        async def run(call: ToolCall) -> ToolResult:
+            async with gate:
+                began = self.clock()
                 skipped = self.limit(
                     step, trace.cost_usd, estimate, deadline, tools=True
                 )
@@ -694,24 +732,27 @@ class Agent:
                         True,
                         error_kind="not_run",
                     )
-                    began = self.clock()
                 else:
-                    began = self.clock()
                     result = await self.execute(call, deadline, step, trace, estimate)
                     await self.check(call, result, tool_names, step, trace)
                 trace.tool_call(step, call, result, self.clock() - began)
                 for inner in result.calls:  # part of the tool's cost, not added
                     trace.add("tool_model", step=step, name=call.name, **inner)
-                results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": call.id,
-                        "content": (result.warning or "") + result.content,
-                        "is_error": result.is_error,
-                    }
-                )
-            messages.append({"role": "user", "content": results})
-        raise AssertionError("the last step always answers")  # pragma: no cover
+                return result
+
+        if parallel:
+            done = await asyncio.gather(*(run(call) for call in calls))
+        else:
+            done = [await run(call) for call in calls]
+        return [
+            {
+                "type": "tool_result",
+                "tool_use_id": call.id,
+                "content": (result.warning or "") + result.content,
+                "is_error": result.is_error,
+            }
+            for call, result in zip(calls, done, strict=True)
+        ]
 
     async def visible(self, trace: Trace) -> set[str] | None:
         """The leases the user's search shows, awaited, with no thread of the pool

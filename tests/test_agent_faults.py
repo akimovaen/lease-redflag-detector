@@ -12,6 +12,7 @@ from lease_redflag_detector.agent.loop import (
     Retries,
     StopReason,
     ToolCall,
+    ToolResult,
 )
 from lease_redflag_detector.agent.tools import (
     Tool,
@@ -200,3 +201,27 @@ def test_rules_for_a_tool_replace_the_general_ones():
 def test_broken_tools_still_tell_which_leases_the_user_sees():
     tools = Toolbox([], visible=lambda: {"lease_1"})
     assert asyncio.run(FaultyToolbox(tools, "503").visible_leases()) == {"lease_1"}
+
+
+def test_calls_of_one_tool_at_once_each_get_their_own_number():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from lease_redflag_detector.agent.faults import FaultyToolbox
+
+    class Slow:
+        def __init__(self):
+            self.tools = {"search_corpus": None}
+
+        def execute(self, call, mutate=None):
+            return ToolResult("ok", False)
+
+    faulty = FaultyToolbox(Slow(), "search_corpus:timeout*2")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(
+            pool.map(
+                lambda i: faulty.execute(ToolCall(f"t{i}", "search_corpus", {})),
+                range(8),
+            )
+        )
+    assert sum(r.error_kind == "timeout" for r in results) == 2
+    assert faulty.calls["search_corpus"] == 8

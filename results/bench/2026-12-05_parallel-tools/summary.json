@@ -1,0 +1,74 @@
+{
+  "name": "2026-12-05_parallel-tools",
+  "note": "Parallel tool calls (agent-haiku-v6 = v5 + parallel_tools): the code of step 4 on top of deb1dc7, committed after this run. Otherwise as the prompt-cache run: the API and the worker on an Apple Silicon Mac, Redis db 15, Claude Haiku 5.5, no fallback; the reranker's score cache warm in both.",
+  "date": "2026-12-05T21:26:50",
+  "commit": "deb1dc7",
+  "repeat": 3,
+  "prompt_cache": "on",
+  "question": {
+    "n": 59,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "e2e_s": {
+      "p50": 7.592,
+      "p95": 17.596,
+      "p99": 20.478
+    },
+    "ttft_s": {
+      "p50": 5.633,
+      "p95": 12.471,
+      "p99": 18.282
+    },
+    "cost_per_1000_usd": 1.0247,
+    "tokens_mean": {
+      "input": 7,
+      "output": 1054,
+      "cache_write": 2955,
+      "cache_read": 12795
+    },
+    "stage_s_median": {
+      "agent_model": 5.687,
+      "tools": 0.436,
+      "extraction": 0.0,
+      "redline_search": 0.0,
+      "redline_model": 0.0
+    }
+  },
+  "check": {
+    "n": 9,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "e2e_s": {
+      "p50": 50.001,
+      "p95": 65.261,
+      "p99": 65.261
+    },
+    "ttft_s": {
+      "p50": null,
+      "p95": null,
+      "p99": null
+    },
+    "cost_per_1000_usd": 11.7644,
+    "tokens_mean": {
+      "input": 34359,
+      "output": 14245,
+      "cache_write": 7786,
+      "cache_read": 23255
+    },
+    "stage_s_median": {
+      "agent_model": 12.423,
+      "tools": 61.517,
+      "extraction": 13.016,
+      "redline_search": 1.58,
+      "redline_model": 41.761
+    }
+  },
+  "cold": {
+    "kind": "question",
+    "e2e_s": 5.411,
+    "ttft_s": 2.788,
+    "cost_usd": 0.001065
+  }
+}

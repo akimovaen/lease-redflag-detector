@@ -25,6 +25,7 @@ The wrapper has the interface of a `Toolbox` and is used by `make agent FAULTS=.
 and by the evals.
 """
 
+import threading
 from collections import Counter
 from dataclasses import dataclass
 
@@ -69,6 +70,7 @@ class FaultyToolbox:
         if unknown:
             raise ValueError(f"no such tools: {', '.join(sorted(unknown))}")
         self.calls: Counter[str] = Counter()
+        self.lock = threading.Lock()  # calls of one step may run at once
 
     def schemas(self) -> list[dict]:
         return self.toolbox.schemas()
@@ -104,8 +106,9 @@ class FaultyToolbox:
         return None
 
     def execute(self, call: ToolCall) -> ToolResult:
-        self.calls[call.name] += 1
-        fault = self.fault(call.name)
+        with self.lock:  # this call's number and its rule, together
+            self.calls[call.name] += 1
+            fault = self.fault(call.name)
         if fault is None:
             return self.toolbox.execute(call)
         if fault.kind == "schema":

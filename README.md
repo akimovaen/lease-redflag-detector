@@ -533,8 +533,9 @@ once (409 after), within 48 hours (then it expires and the lease is checked agai
 once, so requests at the same moment cannot overrun the day together; after it,
 however it ended (a client that went away included), the reserve is replaced by the
 real cost, and a tool still running then adds its own later. The agent may go over
-its own limit by one tool call and the final answer, so the requests running when
-the day's budget is reached may pass it by about half a cent each.
+its own limit by the tool calls it started together (up to four, `agent-haiku-v6`)
+and the final answer, so the requests running when the day's budget is reached may
+pass it by about a cent each (four redlines).
 
 **Cache.** An answer is kept 12 hours under a key of the normalized question, the
 user, the model, config and prompts, the policy in force, the corpus and the revision
@@ -575,7 +576,9 @@ questions are refused; confirmations still work), 500 with the trace id only.
 - A tool runs in a thread, which cannot be stopped: a client that leaves stops the
   agent, not a tool already running (its cost is still counted). Such threads share
   one pool (about the number of CPUs + 4) with the cache lookups and the setting up
-  of requests, so many tools hanging at once would slow even cached answers.
+  of requests, so many tools hanging at once would slow even cached answers. A
+  request may hold up to four of them at once, since the calls of a step without a
+  side effect run together.
 - `GET /jobs/{id}` and `/confirmations` are not counted in the limit per minute, so
   that a client can poll a job; they read Redis and a local file, no model.
 - A check may run twice (a worker stopped mid-check), and pay twice; one that submits

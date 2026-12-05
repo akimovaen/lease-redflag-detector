@@ -26,6 +26,6 @@ Median seconds by stage:
 | redline_search | 0.0 | 7.21 |
 | redline_model | 0.0 | 34.599 |
 
-The first text shown is the first line the stream sends: often a short remark of the agent before its tools, not yet the answer. `tools` holds the time of every tool, the extraction and the redlines below it too: the rows do not add up. With the prompt cache the API counts the input in three parts: uncached (after the last mark of the cache), written to the cache, and read from it; the whole input is their sum.
+The first text shown is the first line the stream sends: often a short remark of the agent before its tools, not yet the answer. `tools` holds the time of every tool, the extraction and the redlines below it too: the rows do not add up. A stage's seconds are summed over its calls, which may run at once (parallel tools): then e2e, not the stages, shows the time saved. With the prompt cache the API counts the input in three parts: uncached (after the last mark of the cache), written to the cache, and read from it; the whole input is their sum.
 
 Cold, the first request after the API started: {'kind': 'question', 'e2e_s': 5.482, 'ttft_s': 3.718, 'cost_usd': 0.000926}.
