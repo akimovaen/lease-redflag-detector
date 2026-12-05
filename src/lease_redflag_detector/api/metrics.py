@@ -352,3 +352,55 @@ def exposition(workers: dict[str, str]) -> bytes:
     out = CollectorRegistry()
     out.register(Merged())
     return generate_latest(out)
+
+
+def stats(text: str) -> dict:
+    """A few sums of the metrics (`exposition`), for the demo page (`GET /stats`):
+    counted since each process started, the API's and its workers' together. The
+    questions are the answers of the API, the checks the jobs of the workers."""
+    samples = [
+        s for family in text_string_to_metric_families(text) for s in family.samples
+    ]
+
+    def total(name: str, **labels) -> float:
+        return sum(
+            s.value
+            for s in samples
+            if s.name == name and all(s.labels.get(k) == v for k, v in labels.items())
+        )
+
+    def by(name: str, label: str, **labels) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for s in samples:
+            if s.name == name and all(s.labels.get(k) == v for k, v in labels.items()):
+                out[s.labels[label]] = out.get(s.labels[label], 0) + int(s.value)
+        return out
+
+    answered = total("answers_total", process="api")
+    final = total("answers_total", process="api", stop_reason="final")
+    model_calls = by("model_calls_total", "outcome")
+    return {
+        "counted_since": "the start of each process",
+        "questions": {
+            "answered": int(answered),
+            "from_cache": int(total("answers_total", process="api", cached="yes")),
+            "not_answered_in_full": int(answered - final),
+            "degraded": int(total("degraded_answers_total", process="api")),
+            "blocked": int(
+                total("guardrail_events_total", where="question", action="blocked")
+            ),
+        },
+        "checks": {
+            "waiting": int(total("check_queue_depth")),
+            "by_outcome": by("check_jobs_total", "outcome"),
+        },
+        "model_calls": {
+            "ok": model_calls.get("ok", 0),
+            "failed": sum(
+                n for k, n in model_calls.items() if k not in ("ok", "skipped")
+            ),
+        },
+        "refused": by("refused_total", "reason"),
+        "cost_usd": round(total("cost_usd_total"), 4),
+        "spent_today_usd": round(total("budget_spent_usd_today"), 4),
+    }
