@@ -676,6 +676,7 @@ def worker(services, **settings) -> Worker:
         **get_kwargs(WorkerSettings),
         "on_startup": None,
         "on_shutdown": None,
+        "cron_jobs": None,  # the cleaning of traces: tests/test_retention.py
         "redis_pool": services.jobs,
         "ctx": {"services": services},
         "burst": True,

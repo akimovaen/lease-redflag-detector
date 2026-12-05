@@ -152,6 +152,17 @@ CHECK_JOBS = Counter(
     ["outcome"],
     registry=REGISTRY,
 )
+TRACES_DELETED = Counter(
+    "traces_deleted_total",
+    "Traces deleted for being older than TRACE_KEEP_DAYS (api/retention.py).",
+    registry=REGISTRY,
+)
+TRACES_BYTES = Gauge(
+    "traces_bytes",
+    "Bytes of the traces on disk, read when the metrics are asked for: it grows if "
+    "the cleaning stops or no worker runs.",
+    registry=REGISTRY,
+)
 QUEUE_DEPTH = Gauge(
     "check_queue_depth",
     "Checks waiting in the queue for a worker.",
@@ -173,7 +184,11 @@ API_ONLY = {
     "internal_errors",
     "check_queue_depth",
     "budget_spent_usd_today",
+    "traces_bytes",
 }
+
+# Measured by the workers alone: the API's own copies stay at zero, and are left out.
+WORKER_ONLY = {"check_jobs", "traces_deleted"}
 
 MODEL_ERRORS = {
     "RateLimitError": "rate_limit",
@@ -309,7 +324,8 @@ def exposition(workers: dict[str, str]) -> bytes:
             merged.add_sample(s.name, {**s.labels, **labels}, s.value, s.timestamp)
 
     for family in REGISTRY.collect():
-        add(family, {"process": "api"})
+        if family.name not in WORKER_ONLY:
+            add(family, {"process": "api"})
     for worker, text in sorted(workers.items()):
         for family in text_string_to_metric_families(text):
             if family.name not in API_ONLY:

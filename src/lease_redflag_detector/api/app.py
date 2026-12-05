@@ -72,7 +72,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.confirm import Pending
@@ -92,7 +92,7 @@ from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
-from lease_redflag_detector.api import logs, metrics
+from lease_redflag_detector.api import logs, metrics, retention
 from lease_redflag_detector.api.limits import (
     AnswerCache,
     Limits,
@@ -105,6 +105,7 @@ from lease_redflag_detector.api.limits import (
 )
 from lease_redflag_detector.api.logs import TRACE_ID, TraceIds, new_trace_id
 from lease_redflag_detector.api.metrics import TraceMetrics
+from lease_redflag_detector.api.retention import KEEP_DAYS, MIN_KEEP_DAYS
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan
 from lease_redflag_detector.guardrails.pii import mask
 
@@ -137,14 +138,17 @@ class Settings(BaseModel):
     # empty: none, and a question then gets 503 as before.
     fallback_model: str = "qwen3:8b"
     ollama_host: str = "http://localhost:11434"
+    # Days a trace is kept (`api/retention.py`); two at least, since an action waits
+    # 48 hours for the lawyer and names its trace.
+    trace_keep_days: float = Field(KEEP_DAYS, ge=MIN_KEEP_DAYS)
 
     @classmethod
     def from_env(cls) -> "Settings":
         """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
         and no key may be one of the template's (`ExampleKey`). The limits from
         `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
-        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`, when
-        set."""
+        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`, and
+        `TRACE_KEEP_DAYS`, when set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
@@ -162,6 +166,7 @@ class Settings(BaseModel):
             "daily_budget_usd": "DAILY_BUDGET_USD",
             "cache_ttl_s": "CACHE_TTL_S",
             "ollama_host": "OLLAMA_HOST",
+            "trace_keep_days": "TRACE_KEEP_DAYS",
         }
         set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
         if "FALLBACK_MODEL" in os.environ:  # set and empty turns it off
@@ -698,6 +703,11 @@ def create_app(lifespan=lifespan) -> FastAPI:
         metric holds a user or a key (`api/metrics.py`)."""
         workers = {}
         try:
+            size = await asyncio.to_thread(retention.size, services.traces)
+            metrics.TRACES_BYTES.set(size)
+        except OSError as e:
+            log.warning("The traces could not be measured: %s", e)
+        try:
             metrics.QUEUE_DEPTH.set(await services.jobs.zcard(default_queue_name))
             metrics.BUDGET_SPENT.set(await services.limits.spent_today())
             workers = await metrics.snapshots(services.jobs)
@@ -1001,6 +1011,8 @@ def main() -> None:  # pragma: no cover - started by make api
         get_settings()
     except (UnknownUser, ExampleKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
+    except ValidationError as e:  # TRACE_KEEP_DAYS under two days, a bad number
+        raise SystemExit(f"Settings: {e}") from None
     uvicorn.run(
         create_app(), host=host(), port=8000, log_config=logs.config(), access_log=False
     )

@@ -40,14 +40,15 @@ more people than the lawyer's own results.
 import asyncio
 import logging
 
-from arq import run_worker
+from arq import cron, run_worker
 from arq.connections import RedisSettings
 from arq.worker import func
+from pydantic import ValidationError
 from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.loop import StopReason
 from lease_redflag_detector.agent.users import UnknownUser
-from lease_redflag_detector.api import logs, metrics
+from lease_redflag_detector.api import logs, metrics, retention
 from lease_redflag_detector.api.app import (
     CHECK,
     ExampleKey,
@@ -146,7 +147,8 @@ async def check(
 
 
 async def startup(ctx: dict) -> None:
-    ctx["services"] = await start(get_settings())
+    ctx["settings"] = get_settings()
+    ctx["services"] = await start(ctx["settings"])
     ctx["pusher"] = asyncio.create_task(keep_pushing(ctx["redis"]))
 
 
@@ -158,6 +160,13 @@ async def keep_pushing(redis) -> None:
         await asyncio.sleep(PUSH_EVERY_S)
 
 
+async def clean_traces(ctx: dict) -> None:
+    """The traces older than `TRACE_KEEP_DAYS`, every hour (`api/retention.py`)."""
+    await asyncio.to_thread(
+        retention.clean, ctx["services"].traces, ctx["settings"].trace_keep_days
+    )
+
+
 async def shutdown(ctx: dict) -> None:
     if pusher := ctx.get("pusher"):
         pusher.cancel()
@@ -166,6 +175,7 @@ async def shutdown(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = (func(check_lease, name=CHECK),)
+    cron_jobs = (cron(clean_traces, minute=0, run_at_startup=True),)
     on_startup = startup
     on_shutdown = shutdown
     job_timeout = JOB_TIMEOUT_S
@@ -182,6 +192,8 @@ def main() -> None:  # pragma: no cover - started by make worker
         settings = get_settings()
     except (UnknownUser, ExampleKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
+    except ValidationError as e:  # TRACE_KEEP_DAYS under two days, a bad number
+        raise SystemExit(f"Settings: {e}") from None
     run_worker(
         WorkerSettings, redis_settings=RedisSettings.from_dsn(settings.redis_url)
     )
