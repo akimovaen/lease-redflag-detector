@@ -111,7 +111,7 @@ from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
 log = logging.getLogger("lease_redflag_detector.api.app")  # not __main__ under -m
-CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
+CONFIG = ROOT / "configs" / "agent-haiku-v5.toml"
 TRACES = ROOT / "data" / "agent" / "traces"
 RETRY_AFTER_S = 30  # when the model is unavailable
 CHECK = "check_lease"  # the job of the worker

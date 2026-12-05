@@ -205,7 +205,7 @@ def report(name: str, info: dict, figures: dict) -> str:
         ("to the first text shown p50, s", ("ttft_s", "p50")),
         ("to the first text shown p95, s", ("ttft_s", "p95")),
         ("$ per 1000", ("cost_per_1000_usd",)),
-        ("tokens in / out", None),
+        ("tokens uncached in / out", None),
         ("tokens cache write / read", None),
     ):
         if label.startswith("requests"):
@@ -243,7 +243,9 @@ def report(name: str, info: dict, figures: dict) -> str:
             "The first text shown is the first line the stream sends: often a short "
             "remark of the agent before its tools, not yet the answer. `tools` holds "
             "the time of every tool, the extraction and the redlines below it too: the "
-            "rows do not add up."
+            "rows do not add up. With the prompt cache the API counts the input in "
+            "three parts: uncached (after the last mark of the cache), written to the "
+            "cache, and read from it; the whole input is their sum."
         ),
     ]
     if cold := figures.get("cold"):

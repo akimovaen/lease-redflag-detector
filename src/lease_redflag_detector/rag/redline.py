@@ -50,6 +50,7 @@ from lease_redflag_detector.rag.redline_search import RedlineSearch
 from lease_redflag_detector.rag.retrieve import Hit
 
 REPAIR_PROMPT = "rag/repair_v1"
+CACHE = {"type": "ephemeral"}  # Anthropic's prompt cache, five minutes
 # Policy points that are always in the context, found by how their text starts.
 FIXED_POINTS = ("1.6.", "1.7.", "10.1.")
 # Retrieved chunks over this many tokens are dropped, the lowest reranker score first;
@@ -352,10 +353,18 @@ class RedlineGenerator:
         )
 
     def complete(self, messages: list[dict]) -> Completion:
+        # The instructions are the same for every redline: cached, the calls of one
+        # check after the first read them. The fixed policy points come after the
+        # retrieved sources, which differ, so the cache reaches no further.
+        system = (
+            [{"type": "text", "text": self.system, "cache_control": CACHE}]
+            if self.config.prompt_cache
+            else self.system
+        )
         response = self.client.messages.create(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
-            system=self.system,
+            system=system,
             messages=messages,
             output_config={"format": OUTPUT_FORMAT, **self.config.sampling},
         )

@@ -189,7 +189,7 @@ def test_a_redline_call_reads_what_it_wrote_to_the_cache_and_read_from_it():
     )
     generator = object.__new__(RedlineGenerator)
     generator.config = SimpleNamespace(
-        model="claude-haiku-5-5", max_tokens=10, sampling={}
+        model="claude-haiku-5-5", max_tokens=10, sampling={}, prompt_cache=False
     )
     generator.system = "s"
     generator.client = SimpleNamespace(
@@ -198,3 +198,31 @@ def test_a_redline_call_reads_what_it_wrote_to_the_cache_and_read_from_it():
     completion = generator.complete([{"role": "user", "content": "?"}])
     assert (completion.input_tokens, completion.output_tokens) == (300, 900)
     assert (completion.cache_write_tokens, completion.cache_read_tokens) == (0, 6000)
+
+
+def test_a_redline_call_caches_its_instructions_only_with_prompt_cache():
+    from types import SimpleNamespace
+
+    from lease_redflag_detector.rag.redline import CACHE, RedlineGenerator
+
+    sent = []
+    response = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="{}")],
+        stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+    )
+    generator = object.__new__(RedlineGenerator)
+    generator.system = "INSTRUCTIONS"
+    generator.client = SimpleNamespace(
+        messages=SimpleNamespace(create=lambda **kw: sent.append(kw) or response)
+    )
+    for cache in (False, True):
+        generator.config = SimpleNamespace(
+            model="claude-haiku-5-5", max_tokens=10, sampling={}, prompt_cache=cache
+        )
+        generator.complete([{"role": "user", "content": "<sources>…"}])
+    assert sent[0]["system"] == "INSTRUCTIONS"
+    assert sent[1]["system"] == [
+        {"type": "text", "text": "INSTRUCTIONS", "cache_control": CACHE}
+    ]
+    assert sent[0]["messages"] == sent[1]["messages"]  # the sources as they were

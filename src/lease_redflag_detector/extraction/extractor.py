@@ -39,6 +39,9 @@ class RunConfig(BaseModel):
     max_retries: int = 3
     context_tokens: int | None = None  # context window of a local model
     max_red_flags: int | None = None  # cap on the list in the decoding grammar
+    # The system prompt kept in Anthropic's prompt cache (`rag/redline.py`): read at
+    # a tenth of the price by the calls that follow within five minutes.
+    prompt_cache: bool = False
     sampling: dict[str, str | float | int] = {}
 
     @classmethod

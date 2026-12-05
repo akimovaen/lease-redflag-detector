@@ -8,6 +8,7 @@ import anthropic
 import pytest
 
 from lease_redflag_detector.agent.loop import (
+    CACHE,
     LIMIT_NAMES,
     NO_ANSWER,
     Agent,
@@ -19,11 +20,12 @@ from lease_redflag_detector.agent.loop import (
     ToolCall,
     ToolResult,
     Usage,
+    cached,
     client_retries,
     maybe_await,
 )
 from lease_redflag_detector.agent.trace import Trace
-from lease_redflag_detector.extraction.extractor import load_prompt
+from lease_redflag_detector.extraction.extractor import RunConfig, load_prompt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -701,3 +703,71 @@ def test_the_cache_tokens_of_a_call_are_read_and_paid_for():
     # Haiku 5.5: 100 × 0.10 + 50 × 0.50 + 4000 × 0.125 + 20000 × 0.01, per million
     assert event["cost_usd"] == pytest.approx(0.000735)
     assert (event["cache_write_tokens"], event["cache_read_tokens"]) == (4000, 20000)
+
+
+def test_the_prompt_cache_marks_the_system_and_the_last_message_on_copies():
+    history = [
+        {"role": "user", "content": "Перевір договір."},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]},
+    ]
+    system, messages = cached("SYSTEM", history)
+    assert system == [{"type": "text", "text": "SYSTEM", "cache_control": CACHE}]
+    assert messages[:2] == history[:2]  # only the last one marked
+    assert messages[-1]["content"] == [
+        {"type": "tool_result", "tool_use_id": "t1", "cache_control": CACHE}
+    ]
+    assert "cache_control" not in history[-1]["content"][0]  # the loop's own stays
+    _, [question] = cached("S", [{"role": "user", "content": "Хто погоджує?"}])
+    assert question["content"] == [
+        {"type": "text", "text": "Хто погоджує?", "cache_control": CACHE}
+    ]
+
+
+@pytest.mark.parametrize("cache", [False, True])
+def test_the_agents_calls_carry_the_cache_marks_only_with_prompt_cache(cache):
+    message = anthropic.types.Message.model_validate(
+        {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": "Так."}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    )
+    client = FakeClient(FakeStream(["Так."], message))
+    config = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml")
+    config = config.model_copy(update={"prompt_cache": cache})
+    asked = [{"role": "user", "content": "?"}]
+
+    async def call():
+        await AnthropicModel(config, client).acall("SYSTEM", asked, [], False, 60)
+
+    asyncio.run(call())
+    sent = client.sent
+    if cache:
+        assert sent["system"][0]["cache_control"] == CACHE
+        assert sent["messages"][-1]["content"][-1]["cache_control"] == CACHE
+    else:
+        assert sent["system"] == "SYSTEM" and sent["messages"] == asked
+    assert asked == [{"role": "user", "content": "?"}]  # unchanged either way
+
+
+def test_the_cached_configs_differ_from_the_old_ones_in_the_cache_alone():
+    old = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml").model_dump()
+    new = AgentConfig.load(ROOT / "configs" / "agent-haiku-v5.toml").model_dump()
+    assert new.pop("prompt_cache") and not old.pop("prompt_cache")
+    assert (new.pop("name"), new.pop("redline")) == (
+        "agent-haiku-v5",
+        "configs/rag-haiku-v6.toml",
+    )
+    del old["name"], old["redline"]
+    assert new == old
+    rag_old = RunConfig.load(ROOT / "configs" / "rag-haiku-v3.toml").model_dump()
+    rag_new = RunConfig.load(ROOT / "configs" / "rag-haiku-v6.toml").model_dump()
+    assert rag_new.pop("prompt_cache") and not rag_old.pop("prompt_cache")
+    assert rag_new.pop("name") == "rag-haiku-v6"
+    del rag_old["name"]
+    assert rag_new == rag_old

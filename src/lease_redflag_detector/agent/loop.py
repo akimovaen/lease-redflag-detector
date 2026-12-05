@@ -192,6 +192,9 @@ class AgentConfig(BaseModel):
     max_retries: int = 2
     limits: Limits = Limits()
     retries: Retries = Retries()
+    # Anthropic's prompt cache (`cached`): the system prompt with the tools, and the
+    # history, each step reading what the steps before it wrote.
+    prompt_cache: bool = False
     sampling: dict[str, str | float | int] = {}
 
     @classmethod
@@ -334,6 +337,8 @@ class AnthropicModel:
             extra["tool_choice"] = {"type": "none" if final_only else "auto"}
         if self.config.sampling:
             extra["output_config"] = self.config.sampling
+        if self.config.prompt_cache:
+            system, messages = cached(system, messages)
         async with self.client.with_options(max_retries=retries).messages.stream(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
@@ -403,6 +408,25 @@ class Lines:
     def flush(self):
         text, self.held = self.held, ""
         return self.out(self.clean(text)) if text else None
+
+
+CACHE = {"type": "ephemeral"}  # Anthropic's prompt cache, five minutes
+
+
+def cached(system: str, messages: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The system prompt and the messages with two marks of the prompt cache: the
+    end of the system prompt, which the tools come before, so that every request
+    reads them; and the end of the last message, so that each step reads the
+    history the steps before it wrote. The messages are copied, not changed."""
+    system_blocks = [{"type": "text", "text": system, "cache_control": CACHE}]
+    if not messages:
+        return system_blocks, messages
+    last = dict(messages[-1])
+    content = last["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    last["content"] = [*content[:-1], {**content[-1], "cache_control": CACHE}]
+    return system_blocks, [*messages[:-1], last]
 
 
 def add_text(message: dict, text: str) -> None:

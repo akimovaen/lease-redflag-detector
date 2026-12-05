@@ -13,7 +13,7 @@ Commit 59cb82e, 2026-12-05T18:57:53; 3 runs of each request; the answer cache em
 | to the first text shown p50, s | 4.925 | – |
 | to the first text shown p95, s | 15.899 | – |
 | $ per 1000 | 2.0752 | 12.3809 |
-| tokens in / out | 15487 / 1053 | 62848 / 12192 |
+| tokens uncached in / out | 15487 / 1053 | 62848 / 12192 |
 | tokens cache write / read | 0 / 0 | 0 / 0 |
 
 Median seconds by stage:
@@ -26,6 +26,6 @@ Median seconds by stage:
 | redline_search | 0.0 | 7.21 |
 | redline_model | 0.0 | 34.599 |
 
-The first text shown is the first line the stream sends: often a short remark of the agent before its tools, not yet the answer. `tools` holds the time of every tool, the extraction and the redlines below it too: the rows do not add up.
+The first text shown is the first line the stream sends: often a short remark of the agent before its tools, not yet the answer. `tools` holds the time of every tool, the extraction and the redlines below it too: the rows do not add up. With the prompt cache the API counts the input in three parts: uncached (after the last mark of the cache), written to the cache, and read from it; the whole input is their sum.
 
 Cold, the first request after the API started: {'kind': 'question', 'e2e_s': 5.482, 'ttft_s': 3.718, 'cost_usd': 0.000926}.
