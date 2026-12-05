@@ -3,6 +3,10 @@
 Each event is written as soon as it happens, so a request that crashes or is killed
 still leaves the steps it made. The evals read the trace to check which tools the
 agent called, whether it acted without permission, its steps, cost and stop reason.
+Every event holds the request's trace id when it has one (the API's, a job's). The
+model calls a tool makes itself (stages 1 and 2) follow it as `tool_model` events:
+time, tokens, attempts, and for a redline the search apart from the model; their cost
+is part of the tool's.
 
 Every text of an event is masked (`guardrails/pii.py`) before it is kept, written or
 streamed: the question is masked before the model gets it, and this catches what
@@ -40,13 +44,17 @@ class Trace:
         append: bool = False,
         question: int | None = None,
         listener: Callable[[dict], None] | None = None,
+        trace_id: str | None = None,
     ) -> None:
         """`append`: add to the file, as the next question of a conversation does;
         `question`: its number, written into every event; `listener`: gets every
-        event as it is added (the stream of the API)."""
+        event as it is added (the stream of the API); `trace_id`: the request's
+        (`api/logs.py`), written into every event, so that an event still says
+        whose it is when it is read apart from its file."""
         self.path = path
         self.listener = listener
         self.question = question
+        self.trace_id = trace_id
         self.events: list[dict] = []
         self.cost_usd = 0.0
         if path:
@@ -60,6 +68,8 @@ class Trace:
         if found:  # added to what the caller masked itself, if it says so
             fields["pii"] = dict(Counter(fields.get("pii") or {}) + found)
         event = {"kind": kind, "time": round(time.time(), 3), **fields}
+        if self.trace_id is not None:
+            event["trace_id"] = self.trace_id
         if self.question is not None:
             event["question"] = self.question
         self.events.append(event)
@@ -79,6 +89,7 @@ class Trace:
         return self.add(
             "model",
             step=step,
+            model=model,  # the one that answered: the local one in a fallback
             final_only=final_only,
             text=reply.text,
             tool_calls=[{"name": c.name, "args": c.args} for c in reply.tool_calls],

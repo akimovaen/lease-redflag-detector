@@ -35,6 +35,7 @@ class ToolError(Exception):
     def __init__(self, message: str, cost_usd: float = 0.0):
         super().__init__(message)
         self.cost_usd = cost_usd
+        self.calls: list[dict] = []  # the tool's own model calls (`Priced.calls`)
 
 
 class TransientError(ToolError):
@@ -64,11 +65,15 @@ TRANSIENT_API_ERRORS = (
 )
 
 
-def api_failure(what: str, error: str | None, cost_usd: float) -> ToolError:
+def api_failure(
+    what: str, error: str | None, cost_usd: float, calls: list[dict] | None = None
+) -> ToolError:
     """The error of a stage 1 or 2 call, which reports an API error as the text
-    "<ExceptionName>: <message>"."""
+    "<ExceptionName>: <message>"; `calls`: what its model calls took, even so."""
     transient = (error or "").startswith(TRANSIENT_API_ERRORS)
-    return (TransientError if transient else ToolError)(f"{what}: {error}", cost_usd)
+    failure = (TransientError if transient else ToolError)(f"{what}: {error}", cost_usd)
+    failure.calls = calls or []
+    return failure
 
 
 @dataclass
@@ -77,6 +82,9 @@ class Priced:
     cost_usd: float
     # Texts the tool gave a model of its own, checked for instructions by the loop.
     read: list[str] = field(default_factory=list)
+    # The tool's own model calls (stage 1 or 2): what each took and cost, for the
+    # trace (`tool_model`); their cost is in `cost_usd` already.
+    calls: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -176,7 +184,7 @@ class Toolbox:
                 True,
                 error_kind="invalid_args",
             )
-        cost, read = 0.0, []
+        cost, read, calls = 0.0, [], []
         try:
             output = tool.fn(args)
         except TransientError as e:
@@ -186,13 +194,17 @@ class Toolbox:
                 e.cost_usd,
                 error_kind="transient",
                 retry_after=e.retry_after,
+                calls=e.calls,
             )
         except AccessDenied as e:
             return ToolResult(str(e), True, e.cost_usd, error_kind="denied")
         except ToolError as e:
-            return ToolResult(str(e), True, e.cost_usd, error_kind="tool_error")
+            return ToolResult(
+                str(e), True, e.cost_usd, error_kind="tool_error", calls=e.calls
+            )
         if isinstance(output, Priced):
-            output, cost, read = output.output, output.cost_usd, output.read
+            cost, read, calls = output.cost_usd, output.read, output.calls
+            output = output.output
         raw = (
             output.model_dump(mode="json") if isinstance(output, BaseModel) else output
         )
@@ -207,5 +219,8 @@ class Toolbox:
                 True,
                 cost,
                 error_kind="schema",
+                calls=calls,
             )
-        return ToolResult(result.model_dump_json(), cost_usd=cost, read=read)
+        return ToolResult(
+            result.model_dump_json(), cost_usd=cost, read=read, calls=calls
+        )

@@ -30,7 +30,9 @@ start (`lifespan`); each request gets its own toolbox and agent over them, and o
 registry client per user. Building a request's agent and the tools with a side
 effect run in worker threads, so that nothing a request waits for holds the others.
 Unavailable model: 503 with Retry-After. A request that breaks: 500 with its trace
-id, no details. An action waits for the lawyer 48 hours, then expires (409).
+id, no details (they go to the log). An action waits for the lawyer 48 hours, then
+expires (409). Every response carries its request's trace id in `X-Trace-Id`, and the
+logs are JSON lines with it (`api/logs.py`).
 
 A question goes through `api/limits.py` first: the requests per minute and the daily
 dollars of its key (429 with Retry-After over them, 503 without Redis), then the
@@ -63,15 +65,18 @@ from typing import Annotated, Literal
 
 import anthropic
 from arq.connections import ArqRedis
+from arq.constants import default_queue_name
 from arq.jobs import Job, JobStatus
 from arq.worker import JobExecutionFailed
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from redis.exceptions import RedisError
 
 from lease_redflag_detector.agent.confirm import Pending
+from lease_redflag_detector.agent.fallback import Breaker, FallbackModel, OllamaModel
 from lease_redflag_detector.agent.loop import Agent, AgentConfig, Answer, StopReason
 from lease_redflag_detector.agent.memory import MANIFEST, NoteStore, policy_version
 from lease_redflag_detector.agent.pending import (
@@ -87,6 +92,7 @@ from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
+from lease_redflag_detector.api import logs, metrics, retention
 from lease_redflag_detector.api.limits import (
     AnswerCache,
     Limits,
@@ -97,10 +103,14 @@ from lease_redflag_detector.api.limits import (
 from lease_redflag_detector.api.limits import (
     unavailable as no_redis,
 )
+from lease_redflag_detector.api.logs import TRACE_ID, TraceIds, new_trace_id
+from lease_redflag_detector.api.metrics import TraceMetrics
+from lease_redflag_detector.api.retention import KEEP_DAYS, MIN_KEEP_DAYS
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan
 from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
+log = logging.getLogger("lease_redflag_detector.api.app")  # not __main__ under -m
 CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
 TRACES = ROOT / "data" / "agent" / "traces"
 RETRY_AFTER_S = 30  # when the model is unavailable
@@ -124,13 +134,21 @@ class Settings(BaseModel):
     rate_limit_per_min: int = 4  # requests per key
     daily_budget_usd: float = 0.20  # per key, UTC day
     cache_ttl_s: int = 12 * 3600
+    # The local model that answers questions when Claude cannot (`agent/fallback.py`);
+    # empty: none, and a question then gets 503 as before.
+    fallback_model: str = "qwen3:8b"
+    ollama_host: str = "http://localhost:11434"
+    # Days a trace is kept (`api/retention.py`); two at least, since an action waits
+    # 48 hours for the lawyer and names its trace.
+    trace_keep_days: float = Field(KEEP_DAYS, ge=MIN_KEEP_DAYS)
 
     @classmethod
     def from_env(cls) -> "Settings":
         """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
         and no key may be one of the template's (`ExampleKey`). The limits from
-        `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S` when
-        set."""
+        `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
+        local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`, and
+        `TRACE_KEEP_DAYS`, when set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
@@ -147,8 +165,12 @@ class Settings(BaseModel):
             "rate_limit_per_min": "RATE_LIMIT_PER_MIN",
             "daily_budget_usd": "DAILY_BUDGET_USD",
             "cache_ttl_s": "CACHE_TTL_S",
+            "ollama_host": "OLLAMA_HOST",
+            "trace_keep_days": "TRACE_KEEP_DAYS",
         }
         set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
+        if "FALLBACK_MODEL" in os.environ:  # set and empty turns it off
+            set_["fallback_model"] = os.environ["FALLBACK_MODEL"]
         return cls(api_keys=keys, **set_)
 
 
@@ -184,6 +206,11 @@ class AskResponse(BaseModel):
         description="Actions that wait for the lawyer: POST /confirmations/{id}."
     )
     cached: bool = Field(False, description="Given from the cache: nothing spent.")
+    degraded: bool = Field(
+        False,
+        description="Claude was down and the local model answered a step: weaker, "
+        "and the answer says so.",
+    )
 
 
 class Decision(BaseModel):
@@ -245,6 +272,7 @@ class Services:
         cache: AnswerCache,
         jobs: ArqRedis,
         traces: Path = TRACES,
+        local: OllamaModel | None = None,
     ):
         self.config = config
         self.client = client
@@ -256,6 +284,8 @@ class Services:
         self.cache = cache
         self.jobs = jobs
         self.traces = traces
+        self.local = local
+        self.breaker = Breaker()  # one for the process: Claude is down for all
         # What an answer depends on besides the question, the user and the notes;
         # the corpus and the policy are read once, as the search is.
         self.versions = {
@@ -278,7 +308,11 @@ class Services:
     def cache_versions(self) -> dict:
         return {**self.versions, "notes": self.notes.revision()}
 
-    def agent(self, user: str, confirm: "DeferringConfirmer") -> Agent:
+    def agent(
+        self, user: str, confirm: "DeferringConfirmer", fallback: bool = False
+    ) -> Agent:
+        """`fallback`: the local model answers when Claude cannot, if there is one
+        (only the API's questions; a check in the worker fails instead)."""
         config = self.config.model_copy(deep=True)
         config.user = user
         tools = build_toolbox(
@@ -290,7 +324,10 @@ class Services:
             confirm=confirm,
             memory=self.notes,
         )
-        return Agent.from_config(config, tools, client=self.client)
+        agent = Agent.from_config(config, tools, client=self.client)
+        if fallback and self.local:
+            agent.model = FallbackModel(agent.model, self.local, self.breaker)
+        return agent
 
 
 def get_services(request: Request) -> Services:
@@ -324,12 +361,14 @@ class DeferringConfirmer:
 
 
 def current_user(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> str:
     user = settings.api_keys.get(x_api_key or "")
     if user is None:
         raise HTTPException(401, "A valid X-API-Key header is needed.")
+    request.state.user = user  # for the request's log line (`TraceIds`)
     return user
 
 
@@ -357,6 +396,7 @@ async def admitted(
 
 
 def refused(e: Refused) -> HTTPException:
+    metrics.REFUSED.labels(e.reason).inc()
     headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
     return HTTPException(e.status, e.detail, headers=headers)
 
@@ -408,8 +448,12 @@ async def instructions(
     kinds = sorted({f.kind for f in findings} & BLOCKING)
     if not kinds:
         return None
-    trace_id = uuid.uuid4().hex
-    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    trace_id = request_trace_id()
+    trace = Trace(
+        services.traces / f"{trace_id}.jsonl",
+        listener=TraceMetrics().observe,
+        trace_id=trace_id,
+    )
     await asyncio.to_thread(
         trace.add,
         "guardrail",
@@ -444,8 +488,12 @@ async def from_cache(
     hit = await services.cache.get(key)
     if hit is None:
         return key, None
-    trace_id = uuid.uuid4().hex
-    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    trace_id = request_trace_id()
+    trace = Trace(
+        services.traces / f"{trace_id}.jsonl",
+        listener=TraceMetrics().observe,
+        trace_id=trace_id,
+    )
     await asyncio.to_thread(
         trace.add,
         "cache_hit",
@@ -486,19 +534,26 @@ class Run:
         on_pending: Callable[[PendingOut], None] | None = None,
         late: Callable[[float], None] | None = None,
         trace_id: str | None = None,
+        fallback: bool = False,
     ):
-        self.trace_id = trace_id or uuid.uuid4().hex
+        self.trace_id = trace_id or request_trace_id()
         self.settled = False
+        counted = TraceMetrics()
 
         def hear(event: dict) -> None:
+            counted.observe(event)
             if listener:
                 listener(event)
             if event["kind"] == "tool_after_stop" and self.settled and late:
                 late(event["cost_usd"])
 
-        self.trace = Trace(services.traces / f"{self.trace_id}.jsonl", listener=hear)
+        self.trace = Trace(
+            services.traces / f"{self.trace_id}.jsonl",
+            listener=hear,
+            trace_id=self.trace_id,
+        )
         self.confirm = DeferringConfirmer(services.pending, user, on_pending)
-        self.agent = services.agent(user, self.confirm)
+        self.agent = services.agent(user, self.confirm, fallback=fallback)
 
     def response(self, answer: Answer) -> AskResponse:
         return AskResponse(
@@ -509,6 +564,7 @@ class Run:
             latency_s=round(answer.latency_s, 3),
             trace_id=self.trace_id,
             pending=self.confirm.kept,
+            degraded=answer.degraded,
         )
 
 
@@ -526,6 +582,12 @@ def broken(trace_id: str | None) -> JSONResponse:
     return JSONResponse(
         ErrorOut(detail="Internal error.", trace_id=trace_id).model_dump(),
         status_code=500,
+    )
+
+
+def internal_error(trace_id: str) -> bytes:
+    return (
+        ErrorOut(detail="Internal error.", trace_id=trace_id).model_dump_json().encode()
     )
 
 
@@ -559,11 +621,18 @@ async def start(settings: Settings) -> Services:
         ),
         AnswerCache(redis, settings.cache_ttl_s),
         redis,
+        local=(
+            OllamaModel(settings.fallback_model, settings.ollama_host)
+            if settings.fallback_model
+            else None
+        ),
     )
 
 
 async def stop(services: Services) -> None:
     await services.client.close()
+    if services.local:
+        await services.local.client.aclose()
     await services.jobs.aclose()
 
 
@@ -577,6 +646,11 @@ async def lifespan(app: FastAPI):
     app.state.services = await start(settings)
     yield
     await stop(app.state.services)
+
+
+def request_trace_id() -> str:
+    """The trace id of the request running (`TraceIds`), or a new one outside of it."""
+    return TRACE_ID.get() or new_trace_id()
 
 
 def job_trace_id(job_id: str, job_try: int) -> str:
@@ -616,14 +690,31 @@ def job_out(
 def create_app(lifespan=lifespan) -> FastAPI:
     """`lifespan` makes the services; the tests give their own."""
     app = FastAPI(title="Lease red flag agent", lifespan=lifespan)
-
-    @app.exception_handler(Exception)
-    async def internal_error(request: Request, exc: Exception) -> JSONResponse:
-        return broken(None)
+    # A request that breaks: 500 with its trace id only, the details in the log.
+    app.add_middleware(TraceIds, error=internal_error)
 
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def prometheus(services: ServicesDep) -> PlainTextResponse:
+        """The metrics of the API and its workers, for Prometheus: no key, since no
+        metric holds a user or a key (`api/metrics.py`)."""
+        workers = {}
+        try:  # here, not in a thread: the pool the tools share may be full
+            metrics.TRACES_BYTES.set(retention.size(services.traces))
+        except OSError as e:
+            log.warning("The traces could not be measured: %s", e)
+        try:
+            metrics.QUEUE_DEPTH.set(await services.jobs.zcard(default_queue_name))
+            metrics.BUDGET_SPENT.set(await services.limits.spent_today())
+            workers = await metrics.snapshots(services.jobs)
+        except (RedisError, OSError) as e:  # the API's own metrics all the same
+            log.warning("Redis unavailable for the metrics: %s", e)
+        return PlainTextResponse(
+            metrics.exposition(workers), media_type=CONTENT_TYPE_LATEST
+        )
 
     @app.post(
         "/ask",
@@ -648,10 +739,16 @@ def create_app(lifespan=lifespan) -> FastAPI:
         run = None
         try:
             run = await asyncio.to_thread(
-                Run, services, caller.user, late=late_costs(services, spend)
+                Run,
+                services,
+                caller.user,
+                late=late_costs(services, spend),
+                fallback=True,
             )
             answer = await run.agent.arun(body.question, run.trace)
-        except Exception:  # noqa: BLE001 - the client gets the trace id, not details
+        except Exception:  # the client gets the trace id, the log the details
+            log.exception("Internal error")
+            metrics.INTERNAL_ERRORS.labels("/ask").inc()
             return broken(run.trace_id if run else None)
         finally:
             await settle(services, spend, run)
@@ -686,7 +783,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
             return StreamingResponse(
                 replay(),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Trace-Id": hit.trace_id},
+                headers={"Cache-Control": "no-cache"},  # X-Trace-Id: `TraceIds`
             )
         spend = await reserve(services, caller)
         events: asyncio.Queue = asyncio.Queue()
@@ -715,6 +812,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
                 listener,
                 lambda out: emit("pending", out.model_dump()),
                 late_costs(services, spend),
+                fallback=True,
             )
         except BaseException:
             await settle(services, spend, None)
@@ -742,7 +840,9 @@ def create_app(lifespan=lifespan) -> FastAPI:
                     )
                 else:
                     emit("done", response.model_dump(mode="json"))
-            except Exception:  # noqa: BLE001 - the client gets the trace id
+            except Exception:  # the client gets the trace id, the log the details
+                log.exception("Internal error")
+                metrics.INTERNAL_ERRORS.labels("/ask/stream").inc()
                 emit(
                     "error",
                     {
@@ -773,7 +873,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Trace-Id": run.trace_id},
+            headers={"Cache-Control": "no-cache"},  # X-Trace-Id: `TraceIds`
         )
 
     @app.post(
@@ -824,6 +924,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
         except (RedisError, OSError) as e:
             await settle(services, spend, None)
             raise refused(no_redis(e)) from None
+        # The request's trace id and the job's, which the worker's lines carry.
+        log.info("check queued", extra={"job_id": job_id, "lease_id": body.lease_id})
         return job_out(job_id, kwargs, JobStatus.queued, None)
 
     @app.get(
@@ -908,7 +1010,11 @@ def main() -> None:  # pragma: no cover - started by make api
         get_settings()
     except (UnknownUser, ExampleKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
-    uvicorn.run(create_app(), host=host(), port=8000)
+    except ValidationError as e:  # TRACE_KEEP_DAYS under two days, a bad number
+        raise SystemExit(f"Settings: {e}") from None
+    uvicorn.run(
+        create_app(), host=host(), port=8000, log_config=logs.config(), access_log=False
+    )
 
 
 app = create_app()

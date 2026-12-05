@@ -1,0 +1,32 @@
+# Alerting rules for Prometheus on the metrics of GET /metrics (api/metrics.py).
+# One alert: Claude failing. The runbook is monitoring/README.md#claudeerrorshigh;
+# the test that fires it is alerts_test.yml (promtool test rules, run in CI).
+groups:
+  - name: lease-redflag
+    rules:
+      - alert: ClaudeErrorsHigh
+        # Calls of Claude that ended badly, of the API and of the workers together:
+        # timeout, rate_limit, server, connection, other, and skipped (the breaker
+        # sent them to the local model). More than a fifth of them, held for five
+        # minutes, out of five calls at least: one failed call alone is no outage.
+        # The share is of the last two minutes, so that it falls soon after an
+        # outage ends: with five, a three-minute outage stayed in the window long
+        # enough to page (monitoring/alerts_test.yml).
+        # The share goes first: the description shows the value of the left side.
+        expr: |
+          (
+            sum(rate(model_calls_total{provider="anthropic", outcome!="ok"}[2m]))
+            /
+            sum(rate(model_calls_total{provider="anthropic"}[2m]))
+          ) > 0.2
+          and
+          sum(increase(model_calls_total{provider="anthropic"}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: Claude fails; questions are answered by the local model, checks fail
+          description: >-
+            {{ $value | humanizePercentage }} of the calls of Claude failed or were
+            skipped in the last two minutes, for five minutes now.
+          runbook: monitoring/README.md#claudeerrorshigh

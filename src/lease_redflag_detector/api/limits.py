@@ -11,6 +11,8 @@ is kept for `CACHE_TTL_S` and only if it can be given again as it is (`cacheable
 - no tool failed: it may work next time;
 - the registry said which leases the user sees: without it the answer names only the
   leases of the question (`guardrail_error`), and the next try may name them all;
+- Claude answered every step: an answer of the local model (`fallback`) is weaker,
+  and the same question should get Claude's once it is back;
 - no tool with a side effect was called and no action waits for the lawyer: a cached
   answer would say a request was made or waits, while nothing would be done.
 Confirmations are never cached. Two equal questions at the same moment both go to the
@@ -62,9 +64,16 @@ APOSTROPHES = str.maketrans({"’": "'", "ʼ": "'", "`": "'", "‘": "'"})
 
 
 class Refused(Exception):
-    def __init__(self, status: int, detail: str, retry_after: int | None = None):
+    def __init__(
+        self,
+        status: int,
+        detail: str,
+        retry_after: int | None = None,
+        reason: str = "redis",  # minute, budget or redis, for the metrics
+    ):
         super().__init__(detail)
         self.status = status
+        self.reason = reason
         self.detail = detail
         self.retry_after = retry_after
 
@@ -116,6 +125,7 @@ class Limits:
                 429,
                 f"Over {self.per_minute} requests a minute for this key.",
                 60 - int(now % 60),
+                reason="minute",
             )
 
     async def reserve(self, api_key: str) -> str:
@@ -148,8 +158,18 @@ class Limits:
                 429,
                 f"The daily budget of ${self.budget_usd:.2f} for this key is spent.",
                 int(midnight.timestamp() - now),
+                reason="budget",
             )
         return spend
+
+    async def spent_today(self) -> float:
+        """The dollars counted today on all keys, for the metrics."""
+        total = 0.0
+        async for key in self.redis.scan_iter(
+            match=f"budget:*:{self.day(self.clock())}"
+        ):
+            total += float(await self.redis.get(key) or 0)
+        return total
 
     async def add(self, spend: str, cost_usd: float) -> None:
         """A cost that came after the request was settled: a tool still running when
@@ -203,7 +223,7 @@ def cacheable(stop_reason: str, pending: list, events: list[dict]) -> bool:
     if stop_reason != "final" or pending:
         return False
     for e in events:
-        if e["kind"] in {"model_timeout", "model_error", "guardrail_error"}:
+        if e["kind"] in {"model_timeout", "model_error", "guardrail_error", "fallback"}:
             return False
         if e["kind"] == "tool" and (e["is_error"] or e["name"] in SIDE_EFFECTS):
             return False
