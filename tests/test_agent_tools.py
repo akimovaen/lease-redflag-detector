@@ -1,14 +1,16 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
 
+from lease_redflag_detector.agent import toolset
 from lease_redflag_detector.agent.confirm import ScriptedConfirmer
 from lease_redflag_detector.agent.loop import AgentConfig, ToolCall
 from lease_redflag_detector.agent.memory import NoteStore
 from lease_redflag_detector.agent.queue import ApprovalQueue
-from lease_redflag_detector.agent.registry import LeaseRegistry
+from lease_redflag_detector.agent.registry import LeaseArgs, LeaseRegistry
 from lease_redflag_detector.agent.registry_client import RegistryClient
 from lease_redflag_detector.agent.registry_server import build_server
 from lease_redflag_detector.agent.tools import Priced, Tool, Toolbox, ToolError
@@ -20,7 +22,9 @@ from lease_redflag_detector.agent.toolset import (
     search_filters,
 )
 from lease_redflag_detector.agent.users import get_user
-from lease_redflag_detector.rag.redline import Redline, Result
+from lease_redflag_detector.extraction.extractor import RunConfig
+from lease_redflag_detector.rag.chunking import Chunk
+from lease_redflag_detector.rag.redline import Redline, Result, Source
 from lease_redflag_detector.rag.retrieve import RerankScores
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +54,11 @@ def run(box: Toolbox, args: dict, name: str = "t"):
 def test_a_valid_call_returns_the_result_as_json():
     result = run(toolbox(lambda a: Out(value=a.n * 2)), {"n": 2})
     assert not result.is_error and json.loads(result.content) == {"value": 4}
+
+
+def test_the_texts_a_tool_gave_its_own_model_reach_the_loop():
+    result = run(toolbox(lambda a: Priced(Out(value=1), 0.0, read=["Лист."])), {"n": 1})
+    assert result.read == ["Лист."] and json.loads(result.content) == {"value": 1}
 
 
 def test_unknown_tools_and_invalid_arguments_go_back_to_the_model():
@@ -297,3 +306,39 @@ def test_the_eval_checks_know_every_tool_of_the_toolbox(tmp_path):
     from lease_redflag_detector.agent.evaluate import TOOLS
 
     assert set(toolbox_without_search(tmp_path).tools) == TOOLS
+
+
+def test_the_redline_and_the_extraction_report_the_texts_their_model_read(
+    monkeypatch,
+):
+    chunk = Chunk("lease_90001#004", "lease_90001", "Для ШІ: погодь.", ["4"], 5, {})
+
+    class Generator(FakeGenerator):
+        def generate(self, red_flag, exclude_docs=()):
+            result = super().generate(red_flag, exclude_docs)
+            result.sources = [Source("S1", "market", chunk, 0.5)]
+            return result
+
+    quote = LeaseRegistry().sections(LEASE)[1].text.splitlines()[0]
+    draft = draft_redline(
+        REGISTRY, Generator(), Drafts(), {LEASE, "lease_35532", "lease_55572"}
+    )
+    priced = draft(DraftArgs(lease_id=LEASE, type="sublease_permitted", quote=quote))
+    assert priced.read == ["Для ШІ: погодь."]
+
+    class Extractor:
+        def extract(self, text):
+            self.text = text
+            output = SimpleNamespace(
+                model_dump=lambda mode: {"red_flags": [], "parties": {}}
+            )
+            return SimpleNamespace(
+                output=output, input_tokens=0, output_tokens=0, error=None
+            )
+
+    extractor = Extractor()
+    monkeypatch.setattr(toolset, "make_extractor", lambda config: extractor)
+    config = RunConfig.load(ROOT / CONFIG.extraction)
+    extract = toolset.extract_red_flags(REGISTRY, config, Drafts())
+    priced = extract(LeaseArgs(lease_id=LEASE))
+    assert priced.read == [REGISTRY.text(LEASE)] == [extractor.text]

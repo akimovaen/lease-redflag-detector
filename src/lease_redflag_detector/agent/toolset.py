@@ -217,7 +217,8 @@ def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Draf
     extractor = make_extractor(config)
 
     def run(args: LeaseArgs) -> Priced:
-        extraction = extractor.extract(registry.text(args.lease_id))
+        text = registry.text(args.lease_id)
+        extraction = extractor.extract(text)
         cost = cost_usd(config.model, extraction.input_tokens, extraction.output_tokens)
         if extraction.output is None:
             raise api_failure("Extraction failed", extraction.error, cost or 0.0)
@@ -225,7 +226,9 @@ def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Draf
         flags = output.pop("red_flags")
         drafts.flags[args.lease_id] = [(f["type"], f["quote"]) for f in flags]
         return Priced(
-            RedFlags(lease_id=args.lease_id, red_flags=flags, terms=output), cost or 0.0
+            RedFlags(lease_id=args.lease_id, red_flags=flags, terms=output),
+            cost or 0.0,
+            read=[text],  # the whole lease, which the extractor's model read
         )
 
     return run
@@ -349,7 +352,8 @@ def draft_redline(
             ],
         )
         drafts.add(args, draft)
-        return Priced(draft, cost or 0.0)
+        # The sources the redline's model read.
+        return Priced(draft, cost or 0.0, read=[s.chunk.text for s in result.sources])
 
     return run
 

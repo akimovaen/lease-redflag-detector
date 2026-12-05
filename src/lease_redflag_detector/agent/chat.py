@@ -37,7 +37,13 @@ from typing import Protocol
 
 from dotenv import load_dotenv
 
-from lease_redflag_detector.agent.loop import Agent, AgentConfig, Answer, require_price
+from lease_redflag_detector.agent.loop import (
+    Agent,
+    AgentConfig,
+    Answer,
+    StopReason,
+    require_price,
+)
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
 from lease_redflag_detector.extraction.metrics import cost_usd
@@ -142,8 +148,10 @@ class Session:
         self.compress(trace)
         state = getattr(self.agent.tools, "state", lambda: "")()
         answer = self.agent.run(question, trace, self.history(), state)
-        # The masked question: the next ones send it to the model again.
-        self.turns.append((answer.question, answer.text))
+        # The masked question: the next ones send it to the model again. A refused
+        # question is not kept, or the next one would send it all the same.
+        if answer.stop_reason != StopReason.BLOCKED:
+            self.turns.append((answer.question, answer.text))
         self.cost_usd += answer.cost_usd
         self.events += trace.events
         return answer

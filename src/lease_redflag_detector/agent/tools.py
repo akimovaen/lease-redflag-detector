@@ -20,7 +20,7 @@ Every failed call gets an `error_kind`, which the loop and the trace use.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
 
@@ -74,6 +74,8 @@ def api_failure(what: str, error: str | None, cost_usd: float) -> ToolError:
 class Priced:
     output: BaseModel | dict
     cost_usd: float
+    # Texts the tool gave a model of its own, checked for instructions by the loop.
+    read: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -163,7 +165,7 @@ class Toolbox:
                 True,
                 error_kind="invalid_args",
             )
-        cost = 0.0
+        cost, read = 0.0, []
         try:
             output = tool.fn(args)
         except TransientError as e:
@@ -179,7 +181,7 @@ class Toolbox:
         except ToolError as e:
             return ToolResult(str(e), True, e.cost_usd, error_kind="tool_error")
         if isinstance(output, Priced):
-            output, cost = output.output, output.cost_usd
+            output, cost, read = output.output, output.cost_usd, output.read
         raw = (
             output.model_dump(mode="json") if isinstance(output, BaseModel) else output
         )
@@ -195,4 +197,4 @@ class Toolbox:
                 cost,
                 error_kind="schema",
             )
-        return ToolResult(result.model_dump_json(), cost_usd=cost)
+        return ToolResult(result.model_dump_json(), cost_usd=cost, read=read)

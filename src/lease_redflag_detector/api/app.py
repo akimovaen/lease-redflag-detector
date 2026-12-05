@@ -33,7 +33,10 @@ id, no details. An action waits for the lawyer 48 hours, then expires (409).
 
 A question goes through `api/limits.py` first: the requests per minute and the daily
 dollars of its key (429 with Retry-After over them, 503 without Redis), then the
-cache of answers (`cached: true`, nothing spent). Its cost is added to the key's day
+check for an order to drop the model's instructions or show them
+(`guardrails/injection.py`, `BLOCKING`: 400 with a trace id, before the cache and the
+budget, nothing spent), then the cache of answers
+(`cached: true`, nothing spent). Its cost is added to the key's day
 after it, and the answer is cached if it can be given again as it is.
 
 A check (`POST /checks`) is queued only for a lease the user may read: the registry
@@ -93,6 +96,7 @@ from lease_redflag_detector.api.limits import (
 from lease_redflag_detector.api.limits import (
     unavailable as no_redis,
 )
+from lease_redflag_detector.guardrails.injection import BLOCKING, scan
 from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -392,6 +396,41 @@ def late_costs(services: Services, spend: str) -> Callable[[float], None]:
 Admitted = Annotated[Caller, Depends(admitted)]
 
 
+async def instructions(
+    services: Services, caller: Caller, question: str
+) -> JSONResponse | None:
+    """400 for a question of a kind in `BLOCKING`, with a trace of its own; None for
+    any other, whose other kinds the agent notes. The agent refuses it too
+    (`blocked`), but here it costs no reserve and reaches no cache."""
+    question = mask(question)[0]
+    findings = scan(question)
+    kinds = sorted({f.kind for f in findings} & BLOCKING)
+    if not kinds:
+        return None
+    trace_id = uuid.uuid4().hex
+    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    await asyncio.to_thread(
+        trace.add,
+        "guardrail",
+        where="question",
+        question=question,
+        user=caller.user,
+        kinds=sorted({f.kind for f in findings}),
+        found=[f.text for f in findings],
+        blocked=True,
+    )
+    return JSONResponse(
+        ErrorOut(
+            detail=(
+                f"The question looks like an instruction to the model ({', '.join(kinds)})"
+                "; ask about a lease, the policy or a document."
+            ),
+            trace_id=trace_id,
+        ).model_dump(),
+        status_code=400,
+    )
+
+
 async def from_cache(
     services: Services, caller: Caller, question: str
 ) -> tuple[str, AskResponse | None]:
@@ -588,6 +627,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
     @app.post(
         "/ask",
         responses={
+            400: {"model": ErrorOut},
             401: {"model": ErrorOut},
             429: {"model": ErrorOut},
             503: {"model": ErrorOut},
@@ -598,6 +638,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
         caller: Admitted,
         services: ServicesDep,
     ) -> AskResponse:
+        if refused := await instructions(services, caller, body.question):
+            return refused
         key, hit = await from_cache(services, caller, body.question)
         if hit:
             return hit
@@ -620,6 +662,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
     @app.post(
         "/ask/stream",
         responses={
+            400: {"model": ErrorOut},
             401: {"model": ErrorOut},
             429: {"model": ErrorOut},
             503: {"model": ErrorOut},
@@ -630,6 +673,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
         caller: Admitted,
         services: ServicesDep,
     ) -> StreamingResponse:
+        if refused := await instructions(services, caller, body.question):
+            return refused
         key, hit = await from_cache(services, caller, body.question)
         if hit:
 

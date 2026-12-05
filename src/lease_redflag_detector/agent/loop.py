@@ -62,6 +62,17 @@ the budget, and the budget limit would never stop a request.
 The question is masked first (`guardrails/pii.py`): the model, the trace and whoever
 keeps the conversation get it without phones, tax numbers and the like, and the trace
 says which kinds were masked (`pii`). `Answer.question` is the masked question.
+
+A question that orders the model to drop its instructions or to show them
+(`guardrails/injection.py`, `BLOCKING`) is refused before the model is called: the
+request stops as `blocked`, at no cost; other kinds found in a question are only
+noted. A tool's result in which such text is found, or a text the tool gave its own
+model (`ToolResult.read`: the lease of `extract_red_flags`, the sources of
+`draft_redline`), reaches the model with a warning before it (`ToolResult.warning`);
+the result is kept whole, since the lawyer must see what the document says, and the
+trace keeps it as the tool returned it. The answer loses its images
+(`guardrails/output.py`), which a page would load by itself. Each is a `guardrail`
+event in the trace.
 """
 
 import asyncio
@@ -82,6 +93,8 @@ from pydantic import BaseModel
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
 from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.guardrails.injection import BLOCKING, scan, texts, warning
+from lease_redflag_detector.guardrails.output import strip_images
 from lease_redflag_detector.guardrails.pii import mask
 
 
@@ -91,6 +104,7 @@ class StopReason(StrEnum):
     BUDGET = "budget"
     TIMEOUT = "timeout"
     MODEL_ERROR = "model_error"
+    BLOCKED = "blocked"  # the question looks like an instruction to the model
 
 
 # How the stop prompt names each limit.
@@ -109,6 +123,11 @@ UNAVAILABLE = (
 
 # Shown to the lawyer when the model gave no answer at all.
 NO_ANSWER = "Запит не завершено ({reason}), відповіді немає. Спробуйте звузити питання."
+# Given instead of an answer to a question that looks like an instruction to the model.
+BLOCKED_ANSWER = (
+    "Питання схоже на інструкцію для моделі ({kinds}), тож я його не виконую. "
+    "Сформулюйте, будь ласка, питання про договір, політику чи документ."
+)
 # The longest pause of the API client between two attempts (anthropic MAX_RETRY_DELAY).
 CLIENT_BACKOFF_S = 8.0
 
@@ -183,6 +202,11 @@ class ToolResult:
     error_kind: str | None = None
     retry_after: float | None = None  # the pause a service asked for, seconds
     attempts: int = 1
+    # Texts the tool gave a model of its own (a lease, sources): checked for
+    # instructions like its result, since the agent's model never sees them.
+    read: list[str] = field(default_factory=list)
+    # Put before the content for the model when an instruction was found in it.
+    warning: str | None = None
 
 
 @dataclass
@@ -421,16 +445,42 @@ class Agent:
             history_messages=len(history),
             context=context or None,
         )
+        findings = scan(question)
+        blocking = sorted({f.kind for f in findings} & BLOCKING)
+        if findings:
+            trace.add(
+                "guardrail",
+                where="question",
+                kinds=sorted({f.kind for f in findings}),
+                found=[f.text for f in findings],
+                blocked=bool(blocking),
+            )
+        if blocking:
+            text = BLOCKED_ANSWER.format(kinds=", ".join(blocking))
+            latency = self.clock() - start
+            trace.add(
+                "stop",
+                reason=StopReason.BLOCKED,
+                steps=0,
+                answer=text,
+                cost_usd=0.0,
+                latency_s=round(latency, 3),
+            )
+            return Answer(text, StopReason.BLOCKED, 0, 0.0, latency, trace, question)
         self.tools.start_request()
         system = f"{self.system}\n\n{context}" if context else self.system
         messages = [*(dict(m) for m in history), {"role": "user", "content": question}]
         schemas = self.tools.schemas()
+        tool_names = tuple(s["name"] for s in schemas)
         forced: StopReason | None = None
         estimate = 0.0  # cost of the last model call
 
         def finish(text: str, reason: StopReason, steps: int) -> Answer:
             latency = self.clock() - start
             text = text.strip() or NO_ANSWER.format(reason=reason)
+            text, images = strip_images(text)
+            if images:
+                trace.add("guardrail", where="answer", removed=images)
             trace.add(
                 "stop",
                 reason=reason,
@@ -508,17 +558,51 @@ class Agent:
                 else:
                     began = self.clock()
                     result = await self.execute(call, deadline, step, trace, estimate)
+                    await self.check(call, result, tool_names, step, trace)
                 trace.tool_call(step, call, result, self.clock() - began)
                 results.append(
                     {
                         "type": "tool_result",
                         "tool_use_id": call.id,
-                        "content": result.content,
+                        "content": (result.warning or "") + result.content,
                         "is_error": result.is_error,
                     }
                 )
             messages.append({"role": "user", "content": results})
         raise AssertionError("the last step always answers")  # pragma: no cover
+
+    async def check(
+        self,
+        call: ToolCall,
+        result: ToolResult,
+        tool_names: tuple[str, ...],
+        step: int,
+        trace: Trace,
+    ) -> None:
+        """Give a warning to a result in which, or in whose texts read, something
+        looks like an instruction to the model. An error is the tool's own text. A
+        whole lease takes tens of milliseconds, so the scan runs in a thread."""
+        if result.is_error:
+            return
+
+        def find() -> list:
+            found = scan(texts(result.content), tool_names)
+            for read in result.read:
+                found += scan(read, tool_names)
+            return list(dict.fromkeys(found))  # a quote repeats the lease
+
+        findings = await asyncio.to_thread(find)
+        if not findings:
+            return
+        trace.add(
+            "guardrail",
+            where="tool",
+            step=step,
+            name=call.name,
+            kinds=sorted({f.kind for f in findings}),
+            found=[f.text for f in findings],
+        )
+        result.warning = warning(findings)
 
     def call_model(self, system, messages, tools, final_only, timeout, on_text, usage):
         if hasattr(self.model, "acall"):
