@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,8 +9,10 @@ import anthropic
 import pytest
 
 from lease_redflag_detector.agent.loop import (
+    CACHE,
     LIMIT_NAMES,
     NO_ANSWER,
+    PARALLEL_TOOLS,
     Agent,
     AgentConfig,
     AnthropicModel,
@@ -19,11 +22,12 @@ from lease_redflag_detector.agent.loop import (
     ToolCall,
     ToolResult,
     Usage,
+    cached,
     client_retries,
     maybe_await,
 )
 from lease_redflag_detector.agent.trace import Trace
-from lease_redflag_detector.extraction.extractor import load_prompt
+from lease_redflag_detector.extraction.extractor import RunConfig, load_prompt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -382,7 +386,11 @@ class FakeStream:
         yield SimpleNamespace(
             type="message_start",
             message=SimpleNamespace(
-                usage=SimpleNamespace(input_tokens=usage.input_tokens)
+                usage=SimpleNamespace(
+                    input_tokens=usage.input_tokens,
+                    cache_creation_input_tokens=usage.cache_creation_input_tokens,
+                    cache_read_input_tokens=usage.cache_read_input_tokens,
+                )
             ),
         )
         for piece in self.pieces:
@@ -663,3 +671,234 @@ def test_personal_data_in_the_answer_is_masked():
     answer = agent(model).run("Як зв'язатися?")
     assert answer.text == "Пишіть орендарю на [phone]."
     assert answer.trace.events[-1]["pii"] == {"phone": 1}
+
+
+def test_the_cache_tokens_of_a_call_are_read_and_paid_for():
+    message = anthropic.types.Message.model_validate(
+        {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": "Готово."}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "cache_creation_input_tokens": 4000,
+                "cache_read_input_tokens": 20000,
+            },
+        }
+    )
+    config = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml")
+    usage = Usage()
+
+    async def call():
+        model = AnthropicModel(config, FakeClient(FakeStream(["Готово."], message)))
+        return await model.acall("s", [], [], False, 60, None, usage)
+
+    reply = asyncio.run(call())
+    assert (reply.cache_write_tokens, reply.cache_read_tokens) == (4000, 20000)
+    assert (usage.cache_write_tokens, usage.cache_read_tokens) == (4000, 20000)
+    trace = Trace()
+    event = trace.model_call(1, "claude-haiku-5-5", reply, 1.0, False)
+    # Haiku 5.5: 100 × 0.10 + 50 × 0.50 + 4000 × 0.125 + 20000 × 0.01, per million
+    assert event["cost_usd"] == pytest.approx(0.000735)
+    assert (event["cache_write_tokens"], event["cache_read_tokens"]) == (4000, 20000)
+
+
+def test_the_prompt_cache_marks_the_system_and_the_last_message_on_copies():
+    history = [
+        {"role": "user", "content": "Перевір договір."},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]},
+    ]
+    system, messages = cached("SYSTEM", history)
+    assert system == [{"type": "text", "text": "SYSTEM", "cache_control": CACHE}]
+    assert messages[:2] == history[:2]  # only the last one marked
+    assert messages[-1]["content"] == [
+        {"type": "tool_result", "tool_use_id": "t1", "cache_control": CACHE}
+    ]
+    assert "cache_control" not in history[-1]["content"][0]  # the loop's own stays
+    _, [question] = cached("S", [{"role": "user", "content": "Хто погоджує?"}])
+    assert question["content"] == [
+        {"type": "text", "text": "Хто погоджує?", "cache_control": CACHE}
+    ]
+
+
+@pytest.mark.parametrize("cache", [False, True])
+def test_the_agents_calls_carry_the_cache_marks_only_with_prompt_cache(cache):
+    message = anthropic.types.Message.model_validate(
+        {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": "Так."}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    )
+    client = FakeClient(FakeStream(["Так."], message))
+    config = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml")
+    config = config.model_copy(update={"prompt_cache": cache})
+    asked = [{"role": "user", "content": "?"}]
+
+    async def call():
+        await AnthropicModel(config, client).acall("SYSTEM", asked, [], False, 60)
+
+    asyncio.run(call())
+    sent = client.sent
+    if cache:
+        assert sent["system"][0]["cache_control"] == CACHE
+        assert sent["messages"][-1]["content"][-1]["cache_control"] == CACHE
+    else:
+        assert sent["system"] == "SYSTEM" and sent["messages"] == asked
+    assert asked == [{"role": "user", "content": "?"}]  # unchanged either way
+
+
+def test_the_cached_configs_differ_from_the_old_ones_in_the_cache_alone():
+    old = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml").model_dump()
+    new = AgentConfig.load(ROOT / "configs" / "agent-haiku-v5.toml").model_dump()
+    assert new.pop("prompt_cache") and not old.pop("prompt_cache")
+    assert (new.pop("name"), new.pop("redline")) == (
+        "agent-haiku-v5",
+        "configs/rag-haiku-v6.toml",
+    )
+    del old["name"], old["redline"]
+    assert new == old
+    rag_old = RunConfig.load(ROOT / "configs" / "rag-haiku-v3.toml").model_dump()
+    rag_new = RunConfig.load(ROOT / "configs" / "rag-haiku-v6.toml").model_dump()
+    assert rag_new.pop("prompt_cache") and not rag_old.pop("prompt_cache")
+    assert rag_new.pop("name") == "rag-haiku-v6"
+    del rag_old["name"]
+    assert rag_new == rag_old
+
+
+def several(n: int, name: str = "search") -> Reply:
+    calls = [ToolCall(f"t{i}", name, {"query": f"q{i}"}) for i in range(1, n + 1)]
+    return Reply("", calls, [{"type": "tool_use", "id": c.id} for c in calls])
+
+
+class SlowTools(Tools):
+    """Each call holds a real thread for `seconds`; counts how many run at once."""
+
+    def __init__(self, seconds=0.2, acting=(), **kw):
+        super().__init__(**kw)
+        self.seconds, self.acting = seconds, set(acting)
+        self.now = self.most = 0
+        self.lock = threading.Lock()
+
+    def side_effect(self, name):
+        return name in self.acting
+
+    def execute(self, call):
+        with self.lock:
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(max(self.seconds - 0.05 * int(call.id[1:]), 0.01))  # later first
+        with self.lock:
+            self.now -= 1
+        return super().execute(call)
+
+
+def parallel_agent(model, tools, **limits):
+    bot = agent(model, tools, **limits)
+    bot.parallel_tools = True
+    return bot
+
+
+def test_tool_calls_without_side_effects_run_at_once_in_the_order_asked():
+    tools = SlowTools(seconds=0.4)
+    model = ScriptedModel([several(3), final()])
+    answer = parallel_agent(model, tools).run("?")
+    assert tools.most == 3  # all three at once
+    results = model.calls[1]["messages"][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["t1", "t2", "t3"]
+    assert [r["content"] for r in results] == [
+        "result of q1",
+        "result of q2",
+        "result of q3",
+    ]
+    events = [e for e in answer.trace.events if e["kind"] == "tool"]
+    assert [e["args"]["query"] for e in events] == ["q3", "q2", "q1"]  # as they ended
+
+
+def test_no_more_than_four_tool_calls_run_at_once():
+    tools = SlowTools(seconds=0.35)
+    parallel_agent(ScriptedModel([several(6), final()]), tools).run("?")
+    assert tools.most == PARALLEL_TOOLS == 4 and len(tools.calls) == 6
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_a_step_with_an_action_runs_its_calls_one_after_another(parallel):
+    tools = SlowTools(seconds=0.2, acting={"submit"})
+    calls = [
+        ToolCall("t1", "search", {"query": "q1"}),
+        ToolCall("t2", "submit", {"query": "q2"}),
+    ]
+    step = Reply("", calls, [{"type": "tool_use", "id": c.id} for c in calls])
+    bot = agent(ScriptedModel([step, final()]), tools)
+    bot.parallel_tools = parallel
+    bot.run("?")
+    assert tools.most == 1 and [c.id for c in tools.calls] == ["t1", "t2"]
+
+
+def test_without_parallel_tools_the_calls_of_a_step_run_one_after_another():
+    tools = SlowTools(seconds=0.2)
+    agent(ScriptedModel([several(3), final()]), tools).run("?")
+    assert tools.most == 1
+
+
+def test_calls_started_together_may_pass_the_budget_and_later_ones_are_not_run():
+    # Each call costs $0.06 of a $0.05 budget: four start together, all under the
+    # budget when they start; the fifth and sixth start only once one has ended.
+    tools = SlowTools(seconds=0.4, cost=0.06)
+    model = ScriptedModel([several(6), final()])
+    answer = parallel_agent(model, tools, max_usd=0.05).run("?")
+    assert len(tools.calls) == 4
+    events = [e for e in answer.trace.events if e["kind"] == "tool"]
+    not_run = [e["args"]["query"] for e in events if e["error_kind"] == "not_run"]
+    assert sorted(not_run) == ["q5", "q6"]
+    assert answer.trace.cost_usd == pytest.approx(0.24)  # over the budget, by design
+
+
+def test_agent_haiku_v6_is_v5_with_parallel_tools():
+    v5 = AgentConfig.load(ROOT / "configs" / "agent-haiku-v5.toml").model_dump()
+    v6 = AgentConfig.load(ROOT / "configs" / "agent-haiku-v6.toml").model_dump()
+    assert v6.pop("parallel_tools") and not v5.pop("parallel_tools")
+    assert (v6.pop("name"), v5.pop("name")) == ("agent-haiku-v6", "agent-haiku-v5")
+    assert v6 == v5
+    bot = Agent.from_config(
+        AgentConfig.load(ROOT / "configs" / "agent-haiku-v6.toml"), Tools(), object()
+    )
+    assert bot.parallel_tools
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_a_request_stopped_mid_step_keeps_the_calls_that_ended(parallel):
+    # t1 ends at once and costs; t2 hangs until the request is cancelled.
+    release = threading.Event()
+
+    def run(call):
+        if call.id == "t2":
+            release.wait(5)
+        return f"result of {call.args['query']}"
+
+    tools = Tools(run=run, cost=0.003)
+    bot = agent(ScriptedModel([several(2), final()]), tools)
+    bot.parallel_tools = parallel
+    trace = Trace()
+
+    async def stopped():
+        task = asyncio.create_task(bot.arun("?", trace))
+        while not any(e["kind"] == "tool" for e in trace.events):
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(stopped())
+    [event] = [e for e in trace.events if e["kind"] == "tool"]
+    assert event["args"]["query"] == "q1" and trace.cost_usd >= 0.003

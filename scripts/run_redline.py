@@ -82,6 +82,8 @@ def record(flag: dict, result: Result) -> dict:
         "latency_s": round(result.latency_s, 2),
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
+        "cache_write_tokens": result.cache_write_tokens,
+        "cache_read_tokens": result.cache_read_tokens,
         **result.extra,
     }
 
@@ -210,7 +212,13 @@ def main() -> None:
 
     input_tokens = sum(row["input_tokens"] for row in rows)
     output_tokens = sum(row["output_tokens"] for row in rows)
-    total = cost_usd(config.model, input_tokens, output_tokens)
+    total = cost_usd(
+        config.model,
+        input_tokens,
+        output_tokens,
+        sum(row["cache_write_tokens"] for row in rows),
+        sum(row["cache_read_tokens"] for row in rows),
+    )
     info = {
         "name": args.name,
         "note": args.note,

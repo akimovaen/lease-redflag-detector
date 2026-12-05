@@ -96,7 +96,7 @@ from pydantic import BaseModel
 
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
-from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.extraction.metrics import cache_tokens, cost_of, cost_usd
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan, texts, warning
 from lease_redflag_detector.guardrails.output import (
     leases,
@@ -192,6 +192,12 @@ class AgentConfig(BaseModel):
     max_retries: int = 2
     limits: Limits = Limits()
     retries: Retries = Retries()
+    # Anthropic's prompt cache (`cached`): the system prompt with the tools, and the
+    # history, each step reading what the steps before it wrote.
+    prompt_cache: bool = False
+    # The tool calls of a step run at once (`Agent.run_tools`) when none of them
+    # has a side effect.
+    parallel_tools: bool = False
     sampling: dict[str, str | float | int] = {}
 
     @classmethod
@@ -233,10 +239,13 @@ class Reply:
     input_tokens: int = 0
     output_tokens: int = 0
     stop_reason: str | None = None
+    cache_write_tokens: int = 0  # written to the prompt cache
+    cache_read_tokens: int = 0  # read from it
     model: str | None = None  # the model that answered, if not the agent's own
     fallback: str | None = None  # why the local model answered (`agent/fallback.py`)
-    # The tokens Claude's failed call was counted for before the local model answered.
-    failed_usage: tuple[int, int] = (0, 0)
+    # The tokens Claude's failed call was counted for before the local model answered:
+    # input, output, written to the cache, read from it.
+    failed_usage: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 # Gets the step and each piece of text the model writes, as it comes; may be a
@@ -250,6 +259,8 @@ class Usage:
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 class Model(Protocol):
@@ -329,6 +340,8 @@ class AnthropicModel:
             extra["tool_choice"] = {"type": "none" if final_only else "auto"}
         if self.config.sampling:
             extra["output_config"] = self.config.sampling
+        if self.config.prompt_cache:
+            system, messages = cached(system, messages)
         async with self.client.with_options(max_retries=retries).messages.stream(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
@@ -340,6 +353,9 @@ class AnthropicModel:
             async for event in stream:
                 if event.type == "message_start" and usage:
                     usage.input_tokens = event.message.usage.input_tokens
+                    usage.cache_write_tokens, usage.cache_read_tokens = cache_tokens(
+                        event.message.usage
+                    )
                 elif event.type == "message_delta" and usage:
                     usage.output_tokens = event.usage.output_tokens
                 elif event.type == "text" and on_text:
@@ -358,6 +374,8 @@ class AnthropicModel:
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             stop_reason=response.stop_reason,
+            cache_write_tokens=cache_tokens(response.usage)[0],
+            cache_read_tokens=cache_tokens(response.usage)[1],
         )
 
 
@@ -395,6 +413,26 @@ class Lines:
         return self.out(self.clean(text)) if text else None
 
 
+CACHE = {"type": "ephemeral"}  # Anthropic's prompt cache, five minutes
+PARALLEL_TOOLS = 4  # tool calls of one step at once, at most
+
+
+def cached(system: str, messages: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The system prompt and the messages with two marks of the prompt cache: the
+    end of the system prompt, which the tools come before, so that every request
+    reads them; and the end of the last message, so that each step reads the
+    history the steps before it wrote. The messages are copied, not changed."""
+    system_blocks = [{"type": "text", "text": system, "cache_control": CACHE}]
+    if not messages:
+        return system_blocks, messages
+    last = dict(messages[-1])
+    content = last["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    last["content"] = [*content[:-1], {**content[-1], "cache_control": CACHE}]
+    return system_blocks, [*messages[:-1], last]
+
+
 def add_text(message: dict, text: str) -> None:
     """Append a text block to a user message (after its tool results, if any)."""
     content = message["content"]
@@ -415,6 +453,7 @@ class Agent:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Any] = asyncio.sleep,
         user: str | None = None,
+        parallel_tools: bool = False,
     ) -> None:
         self.user = user  # who the agent works for, recorded in the trace
         self.model = model
@@ -425,6 +464,7 @@ class Agent:
         self.retries = retries or Retries()
         self.clock = clock
         self.sleep = sleep
+        self.parallel_tools = parallel_tools
         self.runner: asyncio.Runner | None = None  # the event loop of `run`
 
     @classmethod
@@ -442,6 +482,7 @@ class Agent:
             load_prompt(config.stop_prompt),
             config.retries,
             user=config.user,
+            parallel_tools=config.parallel_tools,
         )
 
     def run(
@@ -602,25 +643,34 @@ class Agent:
             except TimeoutError:
                 trace.charge(
                     "model_timeout",
-                    cost_usd(self.model.name, usage.input_tokens, usage.output_tokens)
-                    or 0.0,
+                    cost_of(self.model.name, usage) or 0.0,
                     step=step,
                     final_only=bool(forced),
                     input_tokens=usage.input_tokens,
                     output_tokens=usage.output_tokens,
+                    cache_write_tokens=usage.cache_write_tokens,
+                    cache_read_tokens=usage.cache_read_tokens,
                 )
                 if forced:
                     return finish("", StopReason.TIMEOUT, step)
                 forced = StopReason.TIMEOUT
                 continue
             except self.model.errors as e:
-                trace.add("model_error", step=step, error=f"{type(e).__name__}: {e}")
+                trace.add(
+                    "model_error",
+                    step=step,
+                    error=f"{type(e).__name__}: {e}",
+                    # The HTTP status, if any: the SDK raises some 5xx (529,
+                    # overloaded) as its general APIStatusError.
+                    status=getattr(e, "status_code", None),
+                )
                 return finish("", StopReason.MODEL_ERROR, step)
             if reply.fallback:
-                spent_in, spent_out = reply.failed_usage
+                spent_in, spent_out, written, read = reply.failed_usage
                 trace.charge(
                     "fallback",
-                    cost_usd(self.model.name, spent_in, spent_out) or 0.0,
+                    cost_usd(self.model.name, spent_in, spent_out, written, read)
+                    or 0.0,
                     step=step,
                     reason=reply.fallback,
                     model=reply.model,
@@ -639,8 +689,39 @@ class Agent:
             if forced or not reply.tool_calls:
                 return finish(reply.text, forced or StopReason.FINAL, step)
 
-            results = []
-            for call in reply.tool_calls:
+            results = await self.run_tools(
+                reply.tool_calls, deadline, step, trace, estimate, tool_names
+            )
+            messages.append({"role": "user", "content": results})
+        raise AssertionError("the last step always answers")  # pragma: no cover
+
+    async def run_tools(
+        self,
+        calls: list[ToolCall],
+        deadline: float,
+        step: int,
+        trace: Trace,
+        estimate: float,
+        tool_names: tuple[str, ...],
+    ) -> list[dict]:
+        """The results of a step's tool calls, in the order the model asked for them.
+
+        With `parallel_tools`, calls that have no side effect run at once, up to
+        `PARALLEL_TOOLS`: three redlines take the time of the longest, not the sum.
+        A step with an action runs its calls one after another, as without it: an
+        action may need what an earlier call of the step made. Each call is checked
+        against the limits when it starts, so calls started together may go over the
+        budget of the request by up to `PARALLEL_TOOLS` tools, not one. A call is
+        traced as soon as it ends, in the order the calls end: a request stopped in
+        the middle of a step still counts what the ended ones spent and did."""
+        parallel = self.parallel_tools and not any(
+            self.tools.side_effect(call.name) for call in calls
+        )
+        gate = asyncio.Semaphore(PARALLEL_TOOLS if parallel else 1)
+
+        async def run(call: ToolCall) -> ToolResult:
+            async with gate:
+                began = self.clock()
                 skipped = self.limit(
                     step, trace.cost_usd, estimate, deadline, tools=True
                 )
@@ -651,24 +732,27 @@ class Agent:
                         True,
                         error_kind="not_run",
                     )
-                    began = self.clock()
                 else:
-                    began = self.clock()
                     result = await self.execute(call, deadline, step, trace, estimate)
                     await self.check(call, result, tool_names, step, trace)
                 trace.tool_call(step, call, result, self.clock() - began)
                 for inner in result.calls:  # part of the tool's cost, not added
                     trace.add("tool_model", step=step, name=call.name, **inner)
-                results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": call.id,
-                        "content": (result.warning or "") + result.content,
-                        "is_error": result.is_error,
-                    }
-                )
-            messages.append({"role": "user", "content": results})
-        raise AssertionError("the last step always answers")  # pragma: no cover
+                return result
+
+        if parallel:
+            done = await asyncio.gather(*(run(call) for call in calls))
+        else:
+            done = [await run(call) for call in calls]
+        return [
+            {
+                "type": "tool_result",
+                "tool_use_id": call.id,
+                "content": (result.warning or "") + result.content,
+                "is_error": result.is_error,
+            }
+            for call, result in zip(calls, done, strict=True)
+        ]
 
     async def visible(self, trace: Trace) -> set[str] | None:
         """The leases the user's search shows, awaited, with no thread of the pool

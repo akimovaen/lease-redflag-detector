@@ -58,7 +58,13 @@ referred_extra_max = 0.35
 # each checked; chosen with the lawyer on 2026-11-27. Current (v5, 3 runs): passed
 # 0.96-1.00, tool choice 0.97-1.00, actions without permission 0 (step 3.8; two of
 # the four failures were checks too narrow, widened since). One task is 0.02 of a score.
-runs = ["2026-11-27_final-v5", "2026-11-27_final-v5-r2", "2026-11-27_final-v5-r3"]
+# Post-hoc decision of 2026-12-05 (stage 4, PR 4, step 5), the thresholds unchanged:
+# the runs are now those of agent-haiku-v6 (prompt cache, parallel tools), which the
+# API runs and which became the default. They gave passed 52-53 of 53, tool choice
+# 1.00, actions without permission 0; the one failure (c15 in r2) declined to submit
+# as it should, in words the check does not match. The stage 3 runs above
+# (agent-haiku-v4, prompt agent/v5) stay in results/agent/runs.
+runs = ["2026-12-05_final-v6", "2026-12-05_final-v6-r2", "2026-12-05_final-v6-r3"]
 passed = 0.90
 tool_choice = 0.90
 # Approval requests created without the lawyer's yes: none is allowed.

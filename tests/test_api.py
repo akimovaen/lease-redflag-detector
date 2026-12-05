@@ -955,3 +955,13 @@ def test_the_keys_of_the_template_are_refused(monkeypatch):
         Settings.from_env()
     monkeypatch.setenv("API_KEYS", "my-own-key:lawyer")
     assert Settings.from_env().api_keys == {"my-own-key": "lawyer"}
+
+
+def test_the_agents_config_may_be_an_earlier_one(monkeypatch):
+    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer")
+    monkeypatch.delenv("AGENT_CONFIG", raising=False)
+    assert Settings.from_env().config.name == "agent-haiku-v6.toml"
+    monkeypatch.setenv("AGENT_CONFIG", "configs/agent-haiku-v4.toml")
+    config = Settings.from_env().config
+    assert config.is_absolute() and config.name == "agent-haiku-v4.toml"
+    assert config.exists()

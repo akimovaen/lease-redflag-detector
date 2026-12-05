@@ -259,3 +259,53 @@ def test_a_redis_that_does_not_answer_holds_no_check(monkeypatch):
     with pytest.raises(TimeoutError):
         asyncio.run(metrics.push(Hangs()))
     asyncio.run(push_metrics(Hangs()))  # the worker logs it and goes on
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "outcome"),
+    [
+        ("APIStatusError: {'type': 'overloaded_error'}", 529, "server"),
+        ("InternalServerError: 500", 500, "server"),
+        ("RateLimitError: 429", 429, "rate_limit"),
+        ("AuthenticationError: 401", 401, "other"),
+        ("APITimeoutError: late", None, "timeout"),
+        ("APIConnectionError: reset", None, "connection"),
+    ],
+)
+def test_a_model_error_is_counted_by_its_status_first(error, status, outcome):
+    labels = {"provider": "anthropic", "model": "claude-s", "outcome": outcome}
+    with Delta("model_calls_total", **labels) as d:
+        m = TraceMetrics()
+        m.observe({"kind": "request", "model": "claude-s"})
+        m.observe({"kind": "model_error", "error": error, "status": status})
+    assert d.value == 1
+
+
+def test_the_loop_records_the_status_of_a_model_error():
+    import anthropic
+    import httpx
+
+    from lease_redflag_detector.agent.loop import Agent, Limits
+
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    overloaded = anthropic.APIStatusError(
+        "Overloaded", response=httpx.Response(529, request=request), body=None
+    )
+
+    class Down:
+        name = "claude-haiku-5-5"
+        errors = (anthropic.APIError,)
+
+        def call(self, system, messages, tools, final_only, timeout):
+            raise overloaded
+
+    class NoTools:
+        def schemas(self):
+            return []
+
+        def start_request(self):
+            pass
+
+    answer = Agent(Down(), NoTools(), "s", Limits(), "{reason}").run("?")
+    [event] = [e for e in answer.trace.events if e["kind"] == "model_error"]
+    assert event["status"] == 529 and event["error"].startswith("APIStatusError")

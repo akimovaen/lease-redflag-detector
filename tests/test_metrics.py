@@ -1,3 +1,5 @@
+import pytest
+
 from lease_redflag_detector.extraction.metrics import (
     cost_usd,
     field_correct,
@@ -57,3 +59,14 @@ def test_percentile_interpolates():
 def test_cost_is_per_million_tokens_and_none_without_a_price():
     assert cost_usd("claude-haiku-5-5", 1_000_000, 1_000_000) == 0.6
     assert cost_usd("qwen3:8b", 1000, 1000) is None
+
+
+def test_a_call_with_the_prompt_cache_costs_its_writes_and_reads():
+    from lease_redflag_detector.extraction.metrics import cost_usd
+
+    base = cost_usd("claude-haiku-5-5", 1_000_000, 0)
+    assert base == pytest.approx(0.10)
+    assert cost_usd("claude-haiku-5-5", 0, 0, 1_000_000, 0) == pytest.approx(0.125)
+    assert cost_usd("claude-haiku-5-5", 0, 0, 0, 1_000_000) == pytest.approx(0.01)
+    assert cost_usd("claude-sonnet-5-5", 0, 0, 0, 1_000_000) == pytest.approx(0.10)
+    assert cost_usd("qwen3:8b", 1, 1, 1, 1) is None

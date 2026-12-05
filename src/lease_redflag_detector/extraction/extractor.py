@@ -39,6 +39,9 @@ class RunConfig(BaseModel):
     max_retries: int = 3
     context_tokens: int | None = None  # context window of a local model
     max_red_flags: int | None = None  # cap on the list in the decoding grammar
+    # The system prompt kept in Anthropic's prompt cache (`rag/redline.py`): read at
+    # a tenth of the price by the calls that follow within five minutes.
+    prompt_cache: bool = False
     sampling: dict[str, str | float | int] = {}
 
     @classmethod
@@ -61,6 +64,8 @@ class Extraction:
     input_tokens: int = 0
     output_tokens: int = 0
     extra: dict = field(default_factory=dict)
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 @dataclass
@@ -72,6 +77,8 @@ class Completion:
     input_tokens: int
     output_tokens: int
     stop_reason: str | None
+    cache_write_tokens: int = 0  # written to the prompt cache
+    cache_read_tokens: int = 0  # read from it
 
 
 def validate_output(raw: str, text: str) -> tuple[LeaseAbstract | None, str | None]:
@@ -150,6 +157,8 @@ class BaseExtractor:
             latency_s=time.perf_counter() - start,
             input_tokens=sum(c.input_tokens for c in completions),
             output_tokens=sum(c.output_tokens for c in completions),
+            cache_write_tokens=sum(c.cache_write_tokens for c in completions),
+            cache_read_tokens=sum(c.cache_read_tokens for c in completions),
             extra={
                 "stop_reason": completions[-1].stop_reason if completions else None,
                 "attempts": len(completions),

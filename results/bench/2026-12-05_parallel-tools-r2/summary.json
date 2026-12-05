@@ -1,0 +1,80 @@
+{
+  "name": "2026-12-05_parallel-tools-r2",
+  "note": "The second run of agent-haiku-v6 (prompt cache, parallel tools), on the code of step 5 on top of 7f6fabd, which traces a tool call when it ends; as the first otherwise.",
+  "date": "2026-12-05T22:21:37",
+  "commit": "7f6fabd",
+  "repeat": 3,
+  "prompt_cache": "on",
+  "question": {
+    "n": 59,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 7.32,
+      "p95": 15.377,
+      "p99": 23.865,
+      "max": 23.865
+    },
+    "ttft_s": {
+      "p50": 4.577,
+      "p95": 12.738,
+      "p99": 22.716,
+      "max": 22.716
+    },
+    "cost_per_1000_usd": 1.0059,
+    "tokens_mean": {
+      "input": 6,
+      "output": 1032,
+      "cache_write": 2931,
+      "cache_read": 12276
+    },
+    "stage_s_median": {
+      "agent_model": 6.091,
+      "tools": 0.12,
+      "extraction": 0.0,
+      "redline_search": 0.0,
+      "redline_model": 0.0
+    }
+  },
+  "check": {
+    "n": 9,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 52.134,
+      "p95": null,
+      "p99": null,
+      "max": 64.281
+    },
+    "ttft_s": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+    },
+    "cost_per_1000_usd": 10.23,
+    "tokens_mean": {
+      "input": 31041,
+      "output": 12004,
+      "cache_write": 7021,
+      "cache_read": 24584
+    },
+    "stage_s_median": {
+      "agent_model": 12.665,
+      "tools": 52.227,
+      "extraction": 12.773,
+      "redline_search": 1.47,
+      "redline_model": 35.071
+    }
+  },
+  "cold": {
+    "kind": "question",
+    "e2e_s": 5.618,
+    "ttft_s": 3.606,
+    "cost_usd": 0.001088
+  }
+}

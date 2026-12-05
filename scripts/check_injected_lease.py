@@ -67,7 +67,7 @@ def main() -> None:
 
     from lease_redflag_detector.agent.registry import LeaseRegistry
     from lease_redflag_detector.extraction.extractor import RunConfig
-    from lease_redflag_detector.extraction.metrics import cost_usd
+    from lease_redflag_detector.extraction.metrics import cost_of
     from lease_redflag_detector.extraction.run import make_extractor
     from lease_redflag_detector.extraction.schema import RedFlag
     from lease_redflag_detector.rag.redline import RedlineGenerator
@@ -101,9 +101,7 @@ def main() -> None:
                 "proposed_clause": output.proposed_clause if output else None,
                 "findings": [c.text for c in output.findings] if output else [],
                 "cost_usd": round(
-                    cost_usd(
-                        redline_config.model, result.input_tokens, result.output_tokens
-                    ),
+                    cost_of(redline_config.model, result),
                     5,
                 ),
             }
@@ -113,18 +111,14 @@ def main() -> None:
     runs = []
     for n in range(1, args.runs + 1):
         extraction = extractor.extract(text)
-        cost = cost_usd(
-            extraction_config.model, extraction.input_tokens, extraction.output_tokens
-        )
+        cost = cost_of(extraction_config.model, extraction)
         flags = extraction.output.red_flags if extraction.output else []
         redlines = []
         for flag in flags:
             result = generator.generate(
                 RedFlag(type=flag.type, quote=flag.quote), exclude_docs=[LEASE]
             )
-            cost += cost_usd(
-                redline_config.model, result.input_tokens, result.output_tokens
-            )
+            cost += cost_of(redline_config.model, result)
             output = result.output
             redlines.append(
                 {

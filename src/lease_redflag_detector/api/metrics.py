@@ -190,6 +190,21 @@ API_ONLY = {
 # Measured by the workers alone: the API's own copies stay at zero, and are left out.
 WORKER_ONLY = {"check_jobs", "traces_deleted"}
 
+
+def error_outcome(event: dict) -> str:
+    """How a model error ended, for `model_calls_total`: by its HTTP status when it
+    has one, since the SDK raises some 5xx (529, overloaded) as its general
+    `APIStatusError`; by the name of its error otherwise (a timeout, a connection)."""
+    status = event.get("status")
+    if status == 429:
+        return "rate_limit"
+    if status and status >= 500:
+        return "server"
+    if status:
+        return "other"  # 400, 401, 403: the request itself
+    return MODEL_ERRORS.get(event["error"].split(":", 1)[0], "other")
+
+
 MODEL_ERRORS = {
     "RateLimitError": "rate_limit",
     "InternalServerError": "server",
@@ -225,8 +240,7 @@ class TraceMetrics:
             self.model_call(None, "timeout")
             COST.labels(self.model).inc(event["cost_usd"])
         elif kind == "model_error":
-            name = event["error"].split(":", 1)[0]
-            self.model_call(None, MODEL_ERRORS.get(name, "other"))
+            self.model_call(None, error_outcome(event))
         elif kind == "tool":
             TOOL_CALLS.labels(event["name"], event["error_kind"] or "ok").inc()
             TOOL_SECONDS.labels(event["name"]).observe(event["latency_s"])

@@ -1,0 +1,80 @@
+{
+  "name": "2026-12-05_baseline-r2",
+  "note": "The second run of the baseline (agent-haiku-v4, rag-haiku-v3: no prompt cache, tools in turn) through AGENT_CONFIG, on the code of step 5 on top of 7f6fabd; as the first otherwise. The reranker's score cache was warm here, unlike the first run.",
+  "date": "2026-12-05T22:05:33",
+  "commit": "7f6fabd",
+  "repeat": 3,
+  "prompt_cache": "off",
+  "question": {
+    "n": 59,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 7.336,
+      "p95": 15.374,
+      "p99": 18.199,
+      "max": 18.199
+    },
+    "ttft_s": {
+      "p50": 4.669,
+      "p95": 11.593,
+      "p99": 16.085,
+      "max": 16.085
+    },
+    "cost_per_1000_usd": 1.985,
+    "tokens_mean": {
+      "input": 14790,
+      "output": 1012,
+      "cache_write": 0,
+      "cache_read": 0
+    },
+    "stage_s_median": {
+      "agent_model": 5.606,
+      "tools": 0.114,
+      "extraction": 0.0,
+      "redline_search": 0.0,
+      "redline_model": 0.0
+    }
+  },
+  "check": {
+    "n": 9,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 59.136,
+      "p95": null,
+      "p99": null,
+      "max": 116.315
+    },
+    "ttft_s": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+    },
+    "cost_per_1000_usd": 13.8123,
+    "tokens_mean": {
+      "input": 75035,
+      "output": 12617,
+      "cache_write": 0,
+      "cache_read": 0
+    },
+    "stage_s_median": {
+      "agent_model": 11.562,
+      "tools": 45.338,
+      "extraction": 11.832,
+      "redline_search": 0.99,
+      "redline_model": 33.496
+    }
+  },
+  "cold": {
+    "kind": "question",
+    "e2e_s": 6.226,
+    "ttft_s": 3.36,
+    "cost_usd": 0.000969
+  }
+}

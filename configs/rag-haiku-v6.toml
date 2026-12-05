@@ -1,0 +1,13 @@
+# Redline proposals as rag-haiku-v3, with the instructions in Anthropic's prompt
+# cache (stage 4, PR 4): the calls of one check after the first read them.
+name = "rag-haiku-v6"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+prompt = "rag/v3"
+max_tokens = 8000
+timeout_s = 180
+max_retries = 3
+prompt_cache = true
+
+[sampling]
+effort = "medium"

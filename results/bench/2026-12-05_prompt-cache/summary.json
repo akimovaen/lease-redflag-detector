@@ -1,0 +1,80 @@
+{
+  "name": "2026-12-05_prompt-cache",
+  "note": "Prompt caching (agent-haiku-v5, rag-haiku-v6): the code of step 3 on top of abc9206, committed after this run. Otherwise as the baseline: the API and the worker on an Apple Silicon Mac, Redis db 15, Claude Haiku 5.5, no fallback.",
+  "date": "2026-12-05T20:41:41",
+  "commit": "abc9206",
+  "repeat": 3,
+  "prompt_cache": "on",
+  "question": {
+    "n": 59,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 7.771,
+      "p95": 17.984,
+      "p99": 23.457,
+      "max": 23.457
+    },
+    "ttft_s": {
+      "p50": 4.704,
+      "p95": 14.012,
+      "p99": 19.767,
+      "max": 19.767
+    },
+    "cost_per_1000_usd": 0.98,
+    "tokens_mean": {
+      "input": 6,
+      "output": 1034,
+      "cache_write": 2746,
+      "cache_read": 11927
+    },
+    "stage_s_median": {
+      "agent_model": 5.709,
+      "tools": 0.1,
+      "extraction": 0.0,
+      "redline_search": 0.0,
+      "redline_model": 0.0
+    }
+  },
+  "check": {
+    "n": 9,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "cached": 0,
+    "e2e_s": {
+      "p50": 70.466,
+      "p95": null,
+      "p99": null,
+      "max": 79.521
+    },
+    "ttft_s": {
+      "p50": null,
+      "p95": null,
+      "p99": null,
+      "max": null
+    },
+    "cost_per_1000_usd": 10.8917,
+    "tokens_mean": {
+      "input": 33835,
+      "output": 12590,
+      "cache_write": 7488,
+      "cache_read": 27746
+    },
+    "stage_s_median": {
+      "agent_model": 13.029,
+      "tools": 56.326,
+      "extraction": 11.957,
+      "redline_search": 1.27,
+      "redline_model": 37.061
+    }
+  },
+  "cold": {
+    "kind": "question",
+    "e2e_s": 5.249,
+    "ttft_s": 3.204,
+    "cost_usd": 0.001027
+  }
+}

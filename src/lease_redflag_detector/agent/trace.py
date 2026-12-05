@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.extraction.metrics import cost_of
 from lease_redflag_detector.guardrails.pii import mask
 
 
@@ -84,7 +84,7 @@ class Trace:
         self, step: int, model: str, reply, latency_s: float, final_only: bool
     ):
         # A model without a price (a fake, a local model) costs nothing.
-        cost = cost_usd(model, reply.input_tokens, reply.output_tokens) or 0.0
+        cost = cost_of(model, reply) or 0.0
         self.cost_usd += cost
         return self.add(
             "model",
@@ -96,6 +96,8 @@ class Trace:
             stop_reason=reply.stop_reason,
             input_tokens=reply.input_tokens,
             output_tokens=reply.output_tokens,
+            cache_write_tokens=getattr(reply, "cache_write_tokens", 0),
+            cache_read_tokens=getattr(reply, "cache_read_tokens", 0),
             cost_usd=round(cost, 6),
             latency_s=round(latency_s, 3),
         )

@@ -42,6 +42,7 @@ from lease_redflag_detector.extraction.extractor import (
     RunConfig,
     load_prompt,
 )
+from lease_redflag_detector.extraction.metrics import cache_tokens
 from lease_redflag_detector.extraction.schema import RedFlag, RedFlagType
 from lease_redflag_detector.markup import attr, neutral
 from lease_redflag_detector.rag.chunking import Chunk
@@ -49,6 +50,7 @@ from lease_redflag_detector.rag.redline_search import RedlineSearch
 from lease_redflag_detector.rag.retrieve import Hit
 
 REPAIR_PROMPT = "rag/repair_v1"
+CACHE = {"type": "ephemeral"}  # Anthropic's prompt cache, five minutes
 # Policy points that are always in the context, found by how their text starts.
 FIXED_POINTS = ("1.6.", "1.7.", "10.1.")
 # Retrieved chunks over this many tokens are dropped, the lowest reranker score first;
@@ -329,6 +331,8 @@ class Result:
     input_tokens: int = 0
     output_tokens: int = 0
     extra: dict = field(default_factory=dict)
+    cache_write_tokens: int = 0  # written to the prompt cache
+    cache_read_tokens: int = 0  # read from it
 
     @property
     def needs_decision(self) -> bool:
@@ -349,19 +353,30 @@ class RedlineGenerator:
         )
 
     def complete(self, messages: list[dict]) -> Completion:
+        # The instructions are the same for every redline: cached, the calls of one
+        # check after the first read them. The fixed policy points come after the
+        # retrieved sources, which differ, so the cache reaches no further.
+        system = (
+            [{"type": "text", "text": self.system, "cache_control": CACHE}]
+            if self.config.prompt_cache
+            else self.system
+        )
         response = self.client.messages.create(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
-            system=self.system,
+            system=system,
             messages=messages,
             output_config={"format": OUTPUT_FORMAT, **self.config.sampling},
         )
+        write, read = cache_tokens(response.usage)
         return Completion(
             raw="".join(b.text for b in response.content if b.type == "text"),
             truncated=response.stop_reason == "max_tokens",
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             stop_reason=response.stop_reason,
+            cache_write_tokens=write,
+            cache_read_tokens=read,
         )
 
     def check(self, completion: Completion, ids: set[str]):
@@ -401,6 +416,8 @@ class RedlineGenerator:
             latency_s=time.perf_counter() - start,
             input_tokens=sum(c.input_tokens for c in completions),
             output_tokens=sum(c.output_tokens for c in completions),
+            cache_write_tokens=sum(c.cache_write_tokens for c in completions),
+            cache_read_tokens=sum(c.cache_read_tokens for c in completions),
             extra={
                 "search_s": round(search_s, 2),
                 "attempts": len(completions),

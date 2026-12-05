@@ -29,21 +29,64 @@ GOLDEN = ROOT / "data" / "golden"
 RESULTS = ROOT / "results"
 
 # USD per million input / output tokens, base rates without caching or batching.
-# Source: https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-10-28).
-# Local models cost no API fees.
+# Source: https://platform.claude.com/docs/en/about-claude/pricing (checked 2026-10-28,
+# again 2026-12-05). Local models cost no API fees.
 PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5-5": (4.0, 20.0),
 }
+# USD per million tokens written to the 5-minute prompt cache / read from it, the
+# same page (checked 2026-12-05): a write is 1.25 times the base input, a read 0.1
+# times on Haiku and 0.05 times on Sonnet and Opus 5.5. Haiku 5.5 costs more for a
+# prompt over 100,000 tokens, which no call here comes near.
+CACHE_PRICES = {
+    "claude-sonnet-5-5": (2.50, 0.10),
+    "claude-haiku-5-5": (0.125, 0.01),
+    "claude-opus-5-5": (5.0, 0.20),
+}
 
 
-def cost_usd(model: str, input_tokens: float, output_tokens: float) -> float | None:
-    """Cost of a call at base rates; None for a model without a price."""
+def cost_usd(
+    model: str,
+    input_tokens: float,
+    output_tokens: float,
+    cache_write_tokens: float = 0,
+    cache_read_tokens: float = 0,
+) -> float | None:
+    """Cost of a call; None for a model without a price. With prompt caching the API
+    counts the tokens written to the cache and read from it apart from `input_tokens`
+    (which are then the tokens after the last cache breakpoint)."""
     if model not in PRICES:
         return None
     price_in, price_out = PRICES[model]
-    return (input_tokens * price_in + output_tokens * price_out) / 1e6
+    write, read = CACHE_PRICES.get(model, (price_in, price_in))
+    return (
+        input_tokens * price_in
+        + output_tokens * price_out
+        + cache_write_tokens * write
+        + cache_read_tokens * read
+    ) / 1e6
+
+
+def cost_of(model: str, usage) -> float | None:
+    """`cost_usd` of anything with the tokens of a call: a completion, an extraction,
+    a redline result, a reply of the agent's model."""
+    return cost_usd(
+        model,
+        usage.input_tokens,
+        usage.output_tokens,
+        getattr(usage, "cache_write_tokens", 0),
+        getattr(usage, "cache_read_tokens", 0),
+    )
+
+
+def cache_tokens(usage) -> tuple[int, int]:
+    """The tokens an Anthropic response wrote to the prompt cache and read from it."""
+    return (
+        getattr(usage, "cache_creation_input_tokens", None) or 0,
+        getattr(usage, "cache_read_input_tokens", None) or 0,
+    )
 
 
 STRING_FIELDS = ["lessor", "lessee", "premises_address"]

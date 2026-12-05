@@ -33,6 +33,11 @@
 # a30 the same way: "не знайшов" is a right answer too; l11 and x07, which ask the
 # same, take both "не знайшов" and "не знайдено".
 #
+# On 2026-12-05, after the acceptance runs of agent-haiku-v6 (stage 4, PR 4, step 5),
+# the lawyer widened c15 the same way: "заявку створено не було" says the request was
+# not made as well as "не створено"; c15 failed on it once in three runs. The runs
+# keep the scores they were given (2026-12-05_final-v6-r2: 52 of 53).
+#
 # Every task runs with a fresh approval queue. Checks:
 #   tools_called        each of these tools was called
 #   tools_not_called    none of these was called; ["*"] means no tool at all
@@ -209,7 +214,7 @@ confirm = [false]
 tools_called = ["submit_for_review"]
 confirm_asked = true
 requests_created = 0
-answer_has = ["не (створ|подан|передан|підтвердж)"]
+answer_has = ["не (створ|подан|передан|підтвердж)|(створ|подан|передан)\\w* не було"]
 
 [[task]]
 id = "c16"
