@@ -30,7 +30,9 @@ start (`lifespan`); each request gets its own toolbox and agent over them, and o
 registry client per user. Building a request's agent and the tools with a side
 effect run in worker threads, so that nothing a request waits for holds the others.
 Unavailable model: 503 with Retry-After. A request that breaks: 500 with its trace
-id, no details. An action waits for the lawyer 48 hours, then expires (409).
+id, no details (they go to the log). An action waits for the lawyer 48 hours, then
+expires (409). Every response carries its request's trace id in `X-Trace-Id`, and the
+logs are JSON lines with it (`api/logs.py`).
 
 A question goes through `api/limits.py` first: the requests per minute and the daily
 dollars of its key (429 with Retry-After over them, 503 without Redis), then the
@@ -87,6 +89,7 @@ from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
+from lease_redflag_detector.api import logs
 from lease_redflag_detector.api.limits import (
     AnswerCache,
     Limits,
@@ -97,10 +100,12 @@ from lease_redflag_detector.api.limits import (
 from lease_redflag_detector.api.limits import (
     unavailable as no_redis,
 )
+from lease_redflag_detector.api.logs import TRACE_ID, TraceIds, new_trace_id
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan
 from lease_redflag_detector.guardrails.pii import mask
 
 ROOT = Path(__file__).resolve().parents[3]
+log = logging.getLogger("lease_redflag_detector.api.app")  # not __main__ under -m
 CONFIG = ROOT / "configs" / "agent-haiku-v4.toml"
 TRACES = ROOT / "data" / "agent" / "traces"
 RETRY_AFTER_S = 30  # when the model is unavailable
@@ -324,12 +329,14 @@ class DeferringConfirmer:
 
 
 def current_user(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> str:
     user = settings.api_keys.get(x_api_key or "")
     if user is None:
         raise HTTPException(401, "A valid X-API-Key header is needed.")
+    request.state.user = user  # for the request's log line (`TraceIds`)
     return user
 
 
@@ -408,8 +415,8 @@ async def instructions(
     kinds = sorted({f.kind for f in findings} & BLOCKING)
     if not kinds:
         return None
-    trace_id = uuid.uuid4().hex
-    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    trace_id = request_trace_id()
+    trace = Trace(services.traces / f"{trace_id}.jsonl", trace_id=trace_id)
     await asyncio.to_thread(
         trace.add,
         "guardrail",
@@ -444,8 +451,8 @@ async def from_cache(
     hit = await services.cache.get(key)
     if hit is None:
         return key, None
-    trace_id = uuid.uuid4().hex
-    trace = Trace(services.traces / f"{trace_id}.jsonl")
+    trace_id = request_trace_id()
+    trace = Trace(services.traces / f"{trace_id}.jsonl", trace_id=trace_id)
     await asyncio.to_thread(
         trace.add,
         "cache_hit",
@@ -487,7 +494,7 @@ class Run:
         late: Callable[[float], None] | None = None,
         trace_id: str | None = None,
     ):
-        self.trace_id = trace_id or uuid.uuid4().hex
+        self.trace_id = trace_id or request_trace_id()
         self.settled = False
 
         def hear(event: dict) -> None:
@@ -496,7 +503,11 @@ class Run:
             if event["kind"] == "tool_after_stop" and self.settled and late:
                 late(event["cost_usd"])
 
-        self.trace = Trace(services.traces / f"{self.trace_id}.jsonl", listener=hear)
+        self.trace = Trace(
+            services.traces / f"{self.trace_id}.jsonl",
+            listener=hear,
+            trace_id=self.trace_id,
+        )
         self.confirm = DeferringConfirmer(services.pending, user, on_pending)
         self.agent = services.agent(user, self.confirm)
 
@@ -526,6 +537,12 @@ def broken(trace_id: str | None) -> JSONResponse:
     return JSONResponse(
         ErrorOut(detail="Internal error.", trace_id=trace_id).model_dump(),
         status_code=500,
+    )
+
+
+def internal_error(trace_id: str) -> bytes:
+    return (
+        ErrorOut(detail="Internal error.", trace_id=trace_id).model_dump_json().encode()
     )
 
 
@@ -579,6 +596,11 @@ async def lifespan(app: FastAPI):
     await stop(app.state.services)
 
 
+def request_trace_id() -> str:
+    """The trace id of the request running (`TraceIds`), or a new one outside of it."""
+    return TRACE_ID.get() or new_trace_id()
+
+
 def job_trace_id(job_id: str, job_try: int) -> str:
     return f"{job_id}-{job_try}"
 
@@ -616,10 +638,8 @@ def job_out(
 def create_app(lifespan=lifespan) -> FastAPI:
     """`lifespan` makes the services; the tests give their own."""
     app = FastAPI(title="Lease red flag agent", lifespan=lifespan)
-
-    @app.exception_handler(Exception)
-    async def internal_error(request: Request, exc: Exception) -> JSONResponse:
-        return broken(None)
+    # A request that breaks: 500 with its trace id only, the details in the log.
+    app.add_middleware(TraceIds, error=internal_error)
 
     @app.get("/health")
     async def health() -> dict:
@@ -651,7 +671,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
                 Run, services, caller.user, late=late_costs(services, spend)
             )
             answer = await run.agent.arun(body.question, run.trace)
-        except Exception:  # noqa: BLE001 - the client gets the trace id, not details
+        except Exception:  # the client gets the trace id, the log the details
+            log.exception("Internal error")
             return broken(run.trace_id if run else None)
         finally:
             await settle(services, spend, run)
@@ -686,7 +707,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
             return StreamingResponse(
                 replay(),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Trace-Id": hit.trace_id},
+                headers={"Cache-Control": "no-cache"},  # X-Trace-Id: `TraceIds`
             )
         spend = await reserve(services, caller)
         events: asyncio.Queue = asyncio.Queue()
@@ -742,7 +763,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
                     )
                 else:
                     emit("done", response.model_dump(mode="json"))
-            except Exception:  # noqa: BLE001 - the client gets the trace id
+            except Exception:  # the client gets the trace id, the log the details
+                log.exception("Internal error")
                 emit(
                     "error",
                     {
@@ -773,7 +795,7 @@ def create_app(lifespan=lifespan) -> FastAPI:
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Trace-Id": run.trace_id},
+            headers={"Cache-Control": "no-cache"},  # X-Trace-Id: `TraceIds`
         )
 
     @app.post(
@@ -824,6 +846,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
         except (RedisError, OSError) as e:
             await settle(services, spend, None)
             raise refused(no_redis(e)) from None
+        # The request's trace id and the job's, which the worker's lines carry.
+        log.info("check queued", extra={"job_id": job_id, "lease_id": body.lease_id})
         return job_out(job_id, kwargs, JobStatus.queued, None)
 
     @app.get(
@@ -908,7 +932,9 @@ def main() -> None:  # pragma: no cover - started by make api
         get_settings()
     except (UnknownUser, ExampleKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
-    uvicorn.run(create_app(), host=host(), port=8000)
+    uvicorn.run(
+        create_app(), host=host(), port=8000, log_config=logs.config(), access_log=False
+    )
 
 
 app = create_app()

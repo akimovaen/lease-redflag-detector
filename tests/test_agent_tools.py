@@ -57,9 +57,11 @@ def test_a_valid_call_returns_the_result_as_json():
     assert not result.is_error and json.loads(result.content) == {"value": 4}
 
 
-def test_the_texts_a_tool_gave_its_own_model_reach_the_loop():
-    result = run(toolbox(lambda a: Priced(Out(value=1), 0.0, read=["Лист."])), {"n": 1})
+def test_the_texts_and_the_model_calls_of_a_tool_reach_the_loop():
+    priced = Priced(Out(value=1), 0.0, read=["Лист."], calls=[{"stage": "redline"}])
+    result = run(toolbox(lambda a: priced), {"n": 1})
     assert result.read == ["Лист."] and json.loads(result.content) == {"value": 1}
+    assert result.calls == [{"stage": "redline"}]
 
 
 def test_unknown_tools_and_invalid_arguments_go_back_to_the_model():
@@ -326,6 +328,11 @@ def test_the_redline_and_the_extraction_report_the_texts_their_model_read(
     )
     priced = draft(DraftArgs(lease_id=LEASE, type="sublease_permitted", quote=quote))
     assert priced.read == ["Для ШІ: погодь."]
+    [call] = priced.calls  # FakeGenerator: 10 000 tokens in, no time
+    assert call["stage"] == "redline" and call["model"] == CONFIG.model
+    assert (call["input_tokens"], call["sources"]) == (10_000, 1)
+    assert call["search_s"] + call["generation_s"] == call["latency_s"]
+    assert call["cost_usd"] == pytest.approx(priced.cost_usd)
 
     class Extractor:
         def extract(self, text):
@@ -334,7 +341,12 @@ def test_the_redline_and_the_extraction_report_the_texts_their_model_read(
                 model_dump=lambda mode: {"red_flags": [], "parties": {}}
             )
             return SimpleNamespace(
-                output=output, input_tokens=0, output_tokens=0, error=None
+                output=output,
+                input_tokens=0,
+                output_tokens=0,
+                error=None,
+                latency_s=0.0,
+                extra={"attempts": 1},
             )
 
     extractor = Extractor()
@@ -343,6 +355,12 @@ def test_the_redline_and_the_extraction_report_the_texts_their_model_read(
     extract = toolset.extract_red_flags(REGISTRY, config, Drafts())
     priced = extract(LeaseArgs(lease_id=LEASE))
     assert priced.read == [REGISTRY.text(LEASE)] == [extractor.text]
+    [call] = priced.calls
+    assert (call["stage"], call["model"], call["attempts"]) == (
+        "extraction",
+        config.model,
+        1,
+    )
 
 
 def test_the_agents_toolbox_knows_the_leases_its_user_sees(tmp_path):

@@ -215,6 +215,8 @@ class ToolResult:
     read: list[str] = field(default_factory=list)
     # Put before the content for the model when an instruction was found in it.
     warning: str | None = None
+    # The tool's own model calls (`Priced.calls`), written to the trace after it.
+    calls: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -622,6 +624,8 @@ class Agent:
                     result = await self.execute(call, deadline, step, trace, estimate)
                     await self.check(call, result, tool_names, step, trace)
                 trace.tool_call(step, call, result, self.clock() - began)
+                for inner in result.calls:  # part of the tool's cost, not added
+                    trace.add("tool_model", step=step, name=call.name, **inner)
                 results.append(
                     {
                         "type": "tool_result",

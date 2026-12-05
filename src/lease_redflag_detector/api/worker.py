@@ -46,6 +46,7 @@ from arq.worker import func
 
 from lease_redflag_detector.agent.loop import StopReason
 from lease_redflag_detector.agent.users import UnknownUser
+from lease_redflag_detector.api import logs
 from lease_redflag_detector.api.app import (
     CHECK,
     ExampleKey,
@@ -59,8 +60,9 @@ from lease_redflag_detector.api.app import (
     stop,
 )
 from lease_redflag_detector.api.limits import Refused
+from lease_redflag_detector.api.logs import TRACE_ID
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("lease_redflag_detector.api.worker")  # not __main__ under -m
 
 JOB_TIMEOUT_S = 300  # the agent stops itself at 240 s
 STOP_WAIT_S = 240  # as long as the agent may take (request_timeout_s)
@@ -84,6 +86,11 @@ async def check_lease(
     """A full check of a lease for `user`. What `/ask` would return, or why it
     failed; a cancelled job (the worker stops) is put back in the queue by arq."""
     services: Services = ctx["services"]
+    trace_id = job_trace_id(ctx["job_id"], ctx["job_try"])
+    # Every log line of this try carries it; arq runs each job in a task of its own,
+    # so it stays there.
+    TRACE_ID.set(trace_id)
+    log.info("check started", extra={"lease_id": lease_id, "try": ctx["job_try"]})
     if ctx["job_try"] > 1:
         try:  # the reserve of the first try was settled or stays for the day
             spend = await services.limits.reserve_for(key)
@@ -96,7 +103,7 @@ async def check_lease(
             services,
             user,
             late=late_costs(services, spend),
-            trace_id=job_trace_id(ctx["job_id"], ctx["job_try"]),
+            trace_id=trace_id,
         )
         answer = await run.agent.arun(check_question(lease_id, submit), run.trace)
     except Exception:
@@ -135,7 +142,7 @@ class WorkerSettings:
 
 
 def main() -> None:  # pragma: no cover - started by make worker
-    logging.basicConfig(level=logging.INFO)
+    logs.setup()
     try:
         settings = get_settings()
     except (UnknownUser, ExampleKey) as e:

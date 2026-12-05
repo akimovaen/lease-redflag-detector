@@ -895,7 +895,7 @@ def test_a_check_that_takes_too_long_or_died_every_try_fails(
 
 def test_a_second_try_reserves_again_and_fails_when_the_budget_is_spent(tmp_path):
     services = FakeServices(tmp_path, final(), budget_usd=0.04)
-    ctx = {"services": services, "job_try": 2}
+    ctx = {"services": services, "job_id": "j1", "job_try": 2}
     result = asyncio.run(
         check_lease(
             ctx,

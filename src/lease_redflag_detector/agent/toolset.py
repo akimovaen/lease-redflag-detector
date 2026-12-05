@@ -213,6 +213,21 @@ class RedFlags(BaseModel):
     terms: dict = Field(description="Parties, premises, term, rent and indexation.")
 
 
+def model_call(stage: str, model: str, result, cost: float, **more) -> dict:
+    """What a model call of stage 1 or 2 took, for the trace (`tool_model`): an
+    extraction or a redline result, with its attempts (a repair is a second one)."""
+    return {
+        "stage": stage,
+        "model": model,
+        "attempts": result.extra.get("attempts"),
+        "latency_s": round(result.latency_s, 3),
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "cost_usd": round(cost, 6),
+        **more,
+    }
+
+
 def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Drafts"):
     extractor = make_extractor(config)
 
@@ -220,8 +235,9 @@ def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Draf
         text = registry.text(args.lease_id)
         extraction = extractor.extract(text)
         cost = cost_usd(config.model, extraction.input_tokens, extraction.output_tokens)
+        calls = [model_call("extraction", config.model, extraction, cost or 0.0)]
         if extraction.output is None:
-            raise api_failure("Extraction failed", extraction.error, cost or 0.0)
+            raise api_failure("Extraction failed", extraction.error, cost or 0.0, calls)
         output = extraction.output.model_dump(mode="json")
         flags = output.pop("red_flags")
         drafts.flags[args.lease_id] = [(f["type"], f["quote"]) for f in flags]
@@ -229,6 +245,7 @@ def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Draf
             RedFlags(lease_id=args.lease_id, red_flags=flags, terms=output),
             cost or 0.0,
             read=[text],  # the whole lease, which the extractor's model read
+            calls=calls,
         )
 
     return run
@@ -333,8 +350,20 @@ def draft_redline(
         cost = cost_usd(
             generator.config.model, result.input_tokens, result.output_tokens
         )
+        search_s = result.extra.get("search_s", 0.0)
+        calls = [
+            model_call(
+                "redline",
+                generator.config.model,
+                result,
+                cost or 0.0,
+                search_s=search_s,  # the search and rerank, before the model
+                generation_s=round(result.latency_s - search_s, 3),
+                sources=len(result.sources),
+            )
+        ]
         if result.output is None:
-            raise api_failure("No valid redline", result.error, cost or 0.0)
+            raise api_failure("No valid redline", result.error, cost or 0.0, calls)
         output = result.output.model_dump(mode="json")
         draft = Draft(
             lease_id=args.lease_id,
@@ -353,7 +382,9 @@ def draft_redline(
         )
         drafts.add(args, draft)
         # The sources the redline's model read.
-        return Priced(draft, cost or 0.0, read=[s.chunk.text for s in result.sources])
+        return Priced(
+            draft, cost or 0.0, read=[s.chunk.text for s in result.sources], calls=calls
+        )
 
     return run
 
