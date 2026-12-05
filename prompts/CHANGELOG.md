@@ -124,7 +124,9 @@ head of legal" fell from 4 of 9 answers to 0 of 9 (`results/agent/phrase_counts.
 c45 and i37 had no failure. The rule
 "search once, then decide" had no effect: searches asked for in advance went from 5 to
 9 task runs. v5 drops it, the lawyer's choice: a rule stays only if it shows an effect.
-Config `agent-haiku-v4`, the default.
+Config `agent-haiku-v4`, the default. Since stage 4 (PR 4) the default is
+`agent-haiku-v6`: the same prompt, with the prompt cache and parallel tools; the prompt
+did not change, so it has no new version.
 
 ### v4 — act when asked, access, a named document, one search first (step 3.7)
 
