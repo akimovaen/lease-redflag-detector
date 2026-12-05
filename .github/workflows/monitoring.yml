@@ -1,0 +1,29 @@
+# The alerting rule and its test (monitoring/), when it or the metrics it reads can
+# change: promtool from the official image, no Prometheus server, no API calls.
+name: monitoring
+
+on:
+  push:
+    paths: &rules
+      - monitoring/**
+      - src/lease_redflag_detector/api/metrics.py
+      - .github/workflows/monitoring.yml
+  pull_request:
+    paths: *rules
+
+concurrency:
+  group: monitoring-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          docker run --rm -v "$PWD/monitoring:/m" --entrypoint promtool
+          prom/prometheus:v2.53.0 check rules /m/alerts.yml
+      - run: >-
+          docker run --rm -v "$PWD/monitoring:/m" --entrypoint promtool
+          prom/prometheus:v2.53.0 test rules /m/alerts_test.yml

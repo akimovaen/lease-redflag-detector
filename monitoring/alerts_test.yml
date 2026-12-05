@@ -1,0 +1,88 @@
+# promtool test rules monitoring/alerts_test.yml: the alert on made-up histories of the
+# counters, one sample a minute (CI: .github/workflows/monitoring.yml).
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # An outage: 6 calls a minute answered, 4 failed, for a quarter of an hour. The
+  # condition holds from the first minute, so the alert fires five minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="ok", process="api"}'
+        values: '0+6x15'
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="server", process="api"}'
+        values: '0+4x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ClaudeErrorsHigh
+        exp_alerts: []  # pending, not firing yet
+      - eval_time: 10m
+        alertname: ClaudeErrorsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: Claude fails; questions are answered by the local model, checks fail
+              description: 40% of the calls of Claude failed or were skipped in the last two minutes, for five minutes now.
+              runbook: monitoring/README.md#claudeerrorshigh
+
+  # A short outage: the same failures for three minutes, then all calls answered.
+  # Not long enough to page, at any minute after it.
+  - interval: 1m
+    input_series:
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="ok", process="api"}'
+        values: '0+6x15'
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="server", process="api"}'
+        values: '0+4x3 12+0x12'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: ClaudeErrorsHigh, exp_alerts: []}
+      - {eval_time: 5m, alertname: ClaudeErrorsHigh, exp_alerts: []}
+      - {eval_time: 6m, alertname: ClaudeErrorsHigh, exp_alerts: []}
+      - {eval_time: 7m, alertname: ClaudeErrorsHigh, exp_alerts: []}
+      - {eval_time: 8m, alertname: ClaudeErrorsHigh, exp_alerts: []}
+
+  # A blip: the same failures for one minute only, then all calls answered.
+  - interval: 1m
+    input_series:
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="ok", process="api"}'
+        values: '0+6x15'
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="server", process="api"}'
+        values: '0 4+0x14'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ClaudeErrorsHigh
+        exp_alerts: []
+
+  # Little traffic: one call every two minutes, each failed: all of them, but fewer
+  # than five in five minutes. Not enough to page anyone.
+  - interval: 1m
+    input_series:
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="timeout", process="api"}'
+        values: '0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClaudeErrorsHigh
+        exp_alerts: []
+
+  # The breaker open: Claude tried once a minute and failing, the other calls of the
+  # questions skipped to the local model, and the failed checks of the worker.
+  - interval: 1m
+    input_series:
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="connection", process="api"}'
+        values: '0+1x15'
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="skipped", process="api"}'
+        values: '0+3x15'
+      - series: 'model_calls_total{provider="anthropic", model="claude-haiku-5-5", outcome="connection", process="worker", worker="w1"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ClaudeErrorsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: Claude fails; questions are answered by the local model, checks fail
+              description: 100% of the calls of Claude failed or were skipped in the last two minutes, for five minutes now.
+              runbook: monitoring/README.md#claudeerrorshigh
