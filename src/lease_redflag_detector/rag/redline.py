@@ -42,6 +42,7 @@ from lease_redflag_detector.extraction.extractor import (
     RunConfig,
     load_prompt,
 )
+from lease_redflag_detector.extraction.metrics import cache_tokens
 from lease_redflag_detector.extraction.schema import RedFlag, RedFlagType
 from lease_redflag_detector.markup import attr, neutral
 from lease_redflag_detector.rag.chunking import Chunk
@@ -329,6 +330,8 @@ class Result:
     input_tokens: int = 0
     output_tokens: int = 0
     extra: dict = field(default_factory=dict)
+    cache_write_tokens: int = 0  # written to the prompt cache
+    cache_read_tokens: int = 0  # read from it
 
     @property
     def needs_decision(self) -> bool:
@@ -356,12 +359,15 @@ class RedlineGenerator:
             messages=messages,
             output_config={"format": OUTPUT_FORMAT, **self.config.sampling},
         )
+        write, read = cache_tokens(response.usage)
         return Completion(
             raw="".join(b.text for b in response.content if b.type == "text"),
             truncated=response.stop_reason == "max_tokens",
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             stop_reason=response.stop_reason,
+            cache_write_tokens=write,
+            cache_read_tokens=read,
         )
 
     def check(self, completion: Completion, ids: set[str]):
@@ -401,6 +407,8 @@ class RedlineGenerator:
             latency_s=time.perf_counter() - start,
             input_tokens=sum(c.input_tokens for c in completions),
             output_tokens=sum(c.output_tokens for c in completions),
+            cache_write_tokens=sum(c.cache_write_tokens for c in completions),
+            cache_read_tokens=sum(c.cache_read_tokens for c in completions),
             extra={
                 "search_s": round(search_s, 2),
                 "attempts": len(completions),

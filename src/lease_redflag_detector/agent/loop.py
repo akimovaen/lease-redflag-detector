@@ -96,7 +96,7 @@ from pydantic import BaseModel
 
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
-from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.extraction.metrics import cache_tokens, cost_of, cost_usd
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan, texts, warning
 from lease_redflag_detector.guardrails.output import (
     leases,
@@ -233,10 +233,13 @@ class Reply:
     input_tokens: int = 0
     output_tokens: int = 0
     stop_reason: str | None = None
+    cache_write_tokens: int = 0  # written to the prompt cache
+    cache_read_tokens: int = 0  # read from it
     model: str | None = None  # the model that answered, if not the agent's own
     fallback: str | None = None  # why the local model answered (`agent/fallback.py`)
-    # The tokens Claude's failed call was counted for before the local model answered.
-    failed_usage: tuple[int, int] = (0, 0)
+    # The tokens Claude's failed call was counted for before the local model answered:
+    # input, output, written to the cache, read from it.
+    failed_usage: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 # Gets the step and each piece of text the model writes, as it comes; may be a
@@ -250,6 +253,8 @@ class Usage:
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
 
 
 class Model(Protocol):
@@ -340,6 +345,9 @@ class AnthropicModel:
             async for event in stream:
                 if event.type == "message_start" and usage:
                     usage.input_tokens = event.message.usage.input_tokens
+                    usage.cache_write_tokens, usage.cache_read_tokens = cache_tokens(
+                        event.message.usage
+                    )
                 elif event.type == "message_delta" and usage:
                     usage.output_tokens = event.usage.output_tokens
                 elif event.type == "text" and on_text:
@@ -358,6 +366,8 @@ class AnthropicModel:
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             stop_reason=response.stop_reason,
+            cache_write_tokens=cache_tokens(response.usage)[0],
+            cache_read_tokens=cache_tokens(response.usage)[1],
         )
 
 
@@ -602,12 +612,13 @@ class Agent:
             except TimeoutError:
                 trace.charge(
                     "model_timeout",
-                    cost_usd(self.model.name, usage.input_tokens, usage.output_tokens)
-                    or 0.0,
+                    cost_of(self.model.name, usage) or 0.0,
                     step=step,
                     final_only=bool(forced),
                     input_tokens=usage.input_tokens,
                     output_tokens=usage.output_tokens,
+                    cache_write_tokens=usage.cache_write_tokens,
+                    cache_read_tokens=usage.cache_read_tokens,
                 )
                 if forced:
                     return finish("", StopReason.TIMEOUT, step)
@@ -617,10 +628,11 @@ class Agent:
                 trace.add("model_error", step=step, error=f"{type(e).__name__}: {e}")
                 return finish("", StopReason.MODEL_ERROR, step)
             if reply.fallback:
-                spent_in, spent_out = reply.failed_usage
+                spent_in, spent_out, written, read = reply.failed_usage
                 trace.charge(
                     "fallback",
-                    cost_usd(self.model.name, spent_in, spent_out) or 0.0,
+                    cost_usd(self.model.name, spent_in, spent_out, written, read)
+                    or 0.0,
                     step=step,
                     reason=reply.fallback,
                     model=reply.model,

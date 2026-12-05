@@ -12,6 +12,7 @@ from lease_redflag_detector.extraction.extractor import (
     Completion,
     RunConfig,
 )
+from lease_redflag_detector.extraction.metrics import cache_tokens
 from lease_redflag_detector.extraction.schema import LeaseAbstract
 
 OUTPUT_FORMAT = {
@@ -37,10 +38,13 @@ class AnthropicExtractor(BaseExtractor):
             messages=messages,
             output_config={"format": OUTPUT_FORMAT, **self.config.sampling},
         )
+        write, read = cache_tokens(response.usage)
         return Completion(
             raw="".join(b.text for b in response.content if b.type == "text"),
             truncated=response.stop_reason == "max_tokens",
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
             stop_reason=response.stop_reason,
+            cache_write_tokens=write,
+            cache_read_tokens=read,
         )

@@ -226,7 +226,7 @@ class FallbackModel:
         self, system, messages, tools, final_only, timeout, on_text=None, usage=None
     ) -> Reply:
         start = self.clock()
-        failed_usage = (0, 0)
+        failed_usage = (0, 0, 0, 0)
         reason = "breaker" if self.breaker.open() else None
         if reason is None:
             try:
@@ -239,8 +239,14 @@ class FallbackModel:
                     raise
                 self.breaker.failed()
                 if usage:  # what the API counted before it failed
-                    failed_usage = (usage.input_tokens, usage.output_tokens)
+                    failed_usage = (
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cache_write_tokens,
+                        usage.cache_read_tokens,
+                    )
                     usage.input_tokens = usage.output_tokens = 0
+                    usage.cache_write_tokens = usage.cache_read_tokens = 0
             else:
                 self.breaker.answered()
                 return reply

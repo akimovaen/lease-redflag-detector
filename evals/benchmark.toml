@@ -1,0 +1,30 @@
+# The requests of the cost and latency benchmark (scripts/benchmark.py): stage 4, PR 4.
+#
+# Written on 2026-12-05 (step 1) and reviewed by the lawyer the same day, before any
+# run: the questions and the leases stand as written.
+#
+# Twenty questions of the agent tasks (evals/agent_tasks.toml, named by their id, so
+# that the text stays one), the lawyer's, that ask
+# for no action with a side effect and inject nothing: general terms, the policy and
+# the corpus, questions with no answer, the registry, access, the versions of the
+# policy. And three full checks of leases the lawyer may read, short to long, since a
+# check's cost and time grow with the lease. Each runs three times; the first
+# request after the API starts is timed apart (cold). The answers are not checked
+# here: the evals do that (step 5); this measures what a request costs and how long
+# it takes.
+
+repeat = 3
+
+# general terms, the policy and the corpus, no answer, the registry, access, versions
+questions = [
+    "n01", "n02",
+    "q03", "q04", "q05", "q06",
+    "x07", "x08",
+    "l09", "l10", "l11", "l12",
+    "a26", "a31",
+    "v35", "v40", "v41", "v42", "v43", "v44",
+]
+
+# short to long: about 22,000, 33,000 and 64,000 characters (the longest the lawyer
+# may read)
+checks = ["lease_55572", "lease_75286", "lease_38360"]

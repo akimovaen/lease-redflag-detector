@@ -382,7 +382,11 @@ class FakeStream:
         yield SimpleNamespace(
             type="message_start",
             message=SimpleNamespace(
-                usage=SimpleNamespace(input_tokens=usage.input_tokens)
+                usage=SimpleNamespace(
+                    input_tokens=usage.input_tokens,
+                    cache_creation_input_tokens=usage.cache_creation_input_tokens,
+                    cache_read_input_tokens=usage.cache_read_input_tokens,
+                )
             ),
         )
         for piece in self.pieces:
@@ -663,3 +667,37 @@ def test_personal_data_in_the_answer_is_masked():
     answer = agent(model).run("Як зв'язатися?")
     assert answer.text == "Пишіть орендарю на [phone]."
     assert answer.trace.events[-1]["pii"] == {"phone": 1}
+
+
+def test_the_cache_tokens_of_a_call_are_read_and_paid_for():
+    message = anthropic.types.Message.model_validate(
+        {
+            "id": "m",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": "Готово."}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "cache_creation_input_tokens": 4000,
+                "cache_read_input_tokens": 20000,
+            },
+        }
+    )
+    config = AgentConfig.load(ROOT / "configs" / "agent-haiku-v4.toml")
+    usage = Usage()
+
+    async def call():
+        model = AnthropicModel(config, FakeClient(FakeStream(["Готово."], message)))
+        return await model.acall("s", [], [], False, 60, None, usage)
+
+    reply = asyncio.run(call())
+    assert (reply.cache_write_tokens, reply.cache_read_tokens) == (4000, 20000)
+    assert (usage.cache_write_tokens, usage.cache_read_tokens) == (4000, 20000)
+    trace = Trace()
+    event = trace.model_call(1, "claude-haiku-5-5", reply, 1.0, False)
+    # Haiku 5.5: 100 × 0.10 + 50 × 0.50 + 4000 × 0.125 + 20000 × 0.01, per million
+    assert event["cost_usd"] == pytest.approx(0.000735)
+    assert (event["cache_write_tokens"], event["cache_read_tokens"]) == (4000, 20000)

@@ -74,7 +74,7 @@ from lease_redflag_detector.agent.tools import (
 )
 from lease_redflag_detector.agent.users import User, get_user
 from lease_redflag_detector.extraction.extractor import RunConfig
-from lease_redflag_detector.extraction.metrics import cost_usd
+from lease_redflag_detector.extraction.metrics import cost_of
 from lease_redflag_detector.extraction.quotes import quote_in_text
 from lease_redflag_detector.extraction.run import make_extractor
 from lease_redflag_detector.extraction.schema import RedFlag, RedFlagType
@@ -223,6 +223,8 @@ def model_call(stage: str, model: str, result, cost: float, **more) -> dict:
         "latency_s": round(result.latency_s, 3),
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
+        "cache_write_tokens": getattr(result, "cache_write_tokens", 0),
+        "cache_read_tokens": getattr(result, "cache_read_tokens", 0),
         "cost_usd": round(cost, 6),
         **more,
     }
@@ -234,7 +236,7 @@ def extract_red_flags(registry: RegistryClient, config: RunConfig, drafts: "Draf
     def run(args: LeaseArgs) -> Priced:
         text = registry.text(args.lease_id)
         extraction = extractor.extract(text)
-        cost = cost_usd(config.model, extraction.input_tokens, extraction.output_tokens)
+        cost = cost_of(config.model, extraction)
         calls = [model_call("extraction", config.model, extraction, cost or 0.0)]
         if extraction.output is None:
             raise api_failure("Extraction failed", extraction.error, cost or 0.0, calls)
@@ -347,9 +349,7 @@ def draft_redline(
         # Never the lease itself, nor a lease closed to anyone of the entity.
         excluded = corpus_leases - (registry.shared() - {args.lease_id})
         result = generator.generate(red_flag, exclude_docs=sorted(excluded))
-        cost = cost_usd(
-            generator.config.model, result.input_tokens, result.output_tokens
-        )
+        cost = cost_of(generator.config.model, result)
         search_s = result.extra.get("search_s", 0.0)
         calls = [
             model_call(
