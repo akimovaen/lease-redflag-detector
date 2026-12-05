@@ -1,0 +1,74 @@
+{
+  "name": "2026-12-05_baseline",
+  "note": "Before prompt caching and parallel tools: the API (make api) and the worker on an Apple Silicon Mac, Redis db 15, Claude Haiku 5.5, no fallback.",
+  "date": "2026-12-05T18:57:53",
+  "commit": "59cb82e",
+  "repeat": 3,
+  "prompt_cache": "off",
+  "question": {
+    "n": 58,
+    "failed": 1,
+    "degraded": 0,
+    "no_trace": 0,
+    "e2e_s": {
+      "p50": 7.538,
+      "p95": 19.511,
+      "p99": 36.162
+    },
+    "ttft_s": {
+      "p50": 4.925,
+      "p95": 15.899,
+      "p99": 34.369
+    },
+    "cost_per_1000_usd": 2.0752,
+    "tokens_mean": {
+      "input": 15487,
+      "output": 1053,
+      "cache_write": 0,
+      "cache_read": 0
+    },
+    "stage_s_median": {
+      "agent_model": 6.05,
+      "tools": 0.34,
+      "extraction": 0.0,
+      "redline_search": 0.0,
+      "redline_model": 0.0
+    }
+  },
+  "check": {
+    "n": 9,
+    "failed": 0,
+    "degraded": 0,
+    "no_trace": 0,
+    "e2e_s": {
+      "p50": 73.079,
+      "p95": 84.556,
+      "p99": 84.556
+    },
+    "ttft_s": {
+      "p50": null,
+      "p95": null,
+      "p99": null
+    },
+    "cost_per_1000_usd": 12.3809,
+    "tokens_mean": {
+      "input": 62848,
+      "output": 12192,
+      "cache_write": 0,
+      "cache_read": 0
+    },
+    "stage_s_median": {
+      "agent_model": 10.861,
+      "tools": 61.291,
+      "extraction": 12.383,
+      "redline_search": 7.21,
+      "redline_model": 34.599
+    }
+  },
+  "cold": {
+    "kind": "question",
+    "e2e_s": 5.482,
+    "ttft_s": 3.718,
+    "cost_usd": 0.000926
+  }
+}
