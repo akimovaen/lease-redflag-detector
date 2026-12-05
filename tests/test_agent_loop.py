@@ -20,6 +20,7 @@ from lease_redflag_detector.agent.loop import (
     ToolResult,
     Usage,
     client_retries,
+    maybe_await,
 )
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
@@ -324,12 +325,33 @@ def test_requests_run_at_once_without_blocking_each_other():
     assert seconds < 2  # one after another, 20 × 0.5 s would take 10 s
 
 
-def test_the_text_comes_in_pieces_as_it_is_written():
+def test_the_text_comes_a_line_at_a_time_as_it_is_written():
     pieces = []
     answer = asyncio.run(
         agent(AsyncModel()).arun("питання", on_text=lambda *p: pieces.append(p))
     )
-    assert pieces == [(1, "Від"), (1, "повідь.")] and answer.text == "Відповідь."
+    # "Від" and "повідь." make one line, passed on at the end of the call.
+    assert pieces == [(1, "Відповідь.")] and answer.text == "Відповідь."
+
+
+def test_the_stream_is_checked_a_line_at_a_time_as_the_answer_is():
+    class Writes:
+        name = "fake"
+        errors = ()
+
+        async def acall(
+            self, system, messages, tools, final_only, timeout, on_text=None, usage=None
+        ):
+            for piece in ("Схоже в lease_1 і lea", "se_56855.\nТел. 050 386", " 76 58"):
+                await maybe_await(on_text(piece))
+            return final("Схоже в lease_1 і lease_56855.\nТел. 050 386 76 58")
+
+    pieces = []
+    answer = asyncio.run(
+        agent(Writes(), Visible()).arun("?", on_text=lambda s, p: pieces.append(p))
+    )
+    assert pieces == ["Схоже в lease_1 і [невідомий договір].\n", "Тел. [phone]"]
+    assert answer.text == "".join(pieces)
 
 
 def test_an_async_model_cut_by_the_time_limit_leaves_the_reserve_and_is_charged():
@@ -597,3 +619,47 @@ def test_the_answer_loses_its_images_before_anyone_shows_it(tmp_path):
     guard, stop = answer.trace.events[-2:]
     assert guard["where"] == "answer" and guard["removed"] == [image]
     assert stop["answer"] == answer.text
+
+
+class Visible(Tools):
+    """The lawyer's search shows lease_1 and the restricted lease_3."""
+
+    def __init__(self, fails=False):
+        super().__init__()
+        self.fails = fails
+
+    def visible_leases(self):
+        if self.fails:
+            raise ConnectionError("registry down")
+        return {"lease_1", "lease_3"}
+
+
+def test_the_answer_names_only_leases_the_user_sees_or_named():
+    text = "lease_1, lease_3, lease_7 (з питання), lease_9 (з історії), lease_56855."
+    model = ScriptedModel([final(text)])
+    history = [
+        {"role": "user", "content": "Що з lease_9?"},
+        {"role": "assistant", "content": "Про lease_56855 нічого."},
+    ]  # the model's word allows nothing
+    answer = asyncio.run(
+        agent(model, Visible()).arun("А lease_7?", Trace(), history=history)
+    )
+    assert answer.text == (
+        "lease_1, lease_3, lease_7 (з питання), lease_9 (з історії), [невідомий договір]."
+    )
+    [guard] = [e for e in answer.trace.events if e["kind"] == "guardrail"]
+    assert guard["unknown_leases"] == ["lease_56855"] and guard["removed"] is None
+
+
+def test_without_the_registry_the_answer_names_only_the_leases_asked_about():
+    model = ScriptedModel([final("lease_1 і lease_7.")])
+    answer = agent(model, Visible(fails=True)).run("Що з lease_7?")
+    assert answer.text == "[невідомий договір] і lease_7."
+    assert "guardrail_error" in [e["kind"] for e in answer.trace.events]
+
+
+def test_personal_data_in_the_answer_is_masked():
+    model = ScriptedModel([final("Пишіть орендарю на 050 386 76 58.")])
+    answer = agent(model).run("Як зв'язатися?")
+    assert answer.text == "Пишіть орендарю на [phone]."
+    assert answer.trace.events[-1]["pii"] == {"phone": 1}

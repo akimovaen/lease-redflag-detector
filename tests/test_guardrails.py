@@ -3,7 +3,7 @@ import json
 import uuid
 
 from lease_redflag_detector.guardrails.injection import scan, texts, warning
-from lease_redflag_detector.guardrails.output import strip_images
+from lease_redflag_detector.guardrails.output import strip_images, unknown_leases
 from lease_redflag_detector.guardrails.pii import mask, tax_number
 
 
@@ -175,3 +175,19 @@ def test_every_image_goes_and_a_link_stays():
         '<IMG src="https://evil.example/a.png" alt="">',
     ]
     assert strip_images("Без картинок! [a](b)") == ("Без картинок! [a](b)", [])
+
+
+def test_a_lease_not_allowed_is_replaced_wherever_it_stands():
+    text = "lease_1 і lease_12 (не lease_123); lease_12."
+    assert unknown_leases(text, {"lease_1", "lease_123"}) == (
+        "lease_1 і [невідомий договір] (не lease_123); [невідомий договір].",
+        ["lease_12"],
+    )
+    assert unknown_leases("lease_1.", {"lease_1"}) == ("lease_1.", [])
+
+
+def test_a_lease_is_known_in_any_case():
+    assert unknown_leases("Lease_1 і LEASE_7.", {"lease_1"}) == (
+        "Lease_1 і [невідомий договір].",
+        ["lease_7"],
+    )

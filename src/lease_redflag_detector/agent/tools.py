@@ -19,7 +19,8 @@ so that the cost counts toward the budget of the request, even when the call fai
 Every failed call gets an `error_kind`, which the loop and the trace use.
 """
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ValidationError
@@ -115,17 +116,27 @@ class Toolbox:
         tools: list[Tool],
         on_request: list[Callable[[], None]] | None = None,
         state: Callable[[], str] | None = None,
+        visible: Callable[[], set[str] | Awaitable[set[str]]] | None = None,
     ):
         """`on_request`: what to reset at the start of every request, such as the
         redlines a request has drafted. `state`: what the tools hold from earlier
-        questions of a conversation, told to the model (`chat.Session`)."""
+        questions of a conversation, told to the model (`chat.Session`). `visible`:
+        the leases the user may see, which an answer may name (`Agent`)."""
         self.tools = {tool.name: tool for tool in tools}
         self._schemas = [tool.schema() for tool in tools]
         self.on_request = on_request or []
         self._state = state
+        self._visible = visible
 
     def state(self) -> str:
         return self._state() if self._state else ""
+
+    async def visible_leases(self) -> set[str] | None:
+        """None: no registry, nothing to check against."""
+        if self._visible is None:
+            return None
+        found = self._visible()
+        return await found if inspect.isawaitable(found) else found
 
     def start_request(self) -> None:
         for reset in self.on_request:

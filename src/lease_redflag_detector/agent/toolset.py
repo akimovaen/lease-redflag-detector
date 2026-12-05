@@ -896,4 +896,5 @@ def build_toolbox(
         ],
         on_request=[] if session else [drafts.reset],
         state=drafts.describe if session else None,
+        visible=registry.listed,
     )

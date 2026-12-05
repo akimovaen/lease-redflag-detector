@@ -73,6 +73,9 @@ class FaultyToolbox:
     def schemas(self) -> list[dict]:
         return self.toolbox.schemas()
 
+    async def visible_leases(self) -> set[str] | None:
+        return await self.toolbox.visible_leases()
+
     def timeout_s(self, name: str) -> float | None:
         return self.toolbox.timeout_s(name)
 

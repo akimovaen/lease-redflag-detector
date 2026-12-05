@@ -70,13 +70,17 @@ noted. A tool's result in which such text is found, or a text the tool gave its 
 model (`ToolResult.read`: the lease of `extract_red_flags`, the sources of
 `draft_redline`), reaches the model with a warning before it (`ToolResult.warning`);
 the result is kept whole, since the lawyer must see what the document says, and the
-trace keeps it as the tool returned it. The answer loses its images
-(`guardrails/output.py`), which a page would load by itself. Each is a `guardrail`
-event in the trace.
+trace keeps it as the tool returned it. The answer is checked last
+(`guardrails/output.py`): it loses its images, which a page would load by itself, and
+every lease it names that the user may not see; personal data in it is masked. Each
+is a `guardrail` event in the trace. The text streamed while the model writes
+(`on_text`) is checked the same way, a whole line at a time (`Lines`): a piece of a
+line could hold half a lease number or half a phone.
 """
 
 import asyncio
 import inspect
+import threading
 import time
 import tomllib
 import weakref
@@ -94,7 +98,11 @@ from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.extraction.extractor import load_prompt
 from lease_redflag_detector.extraction.metrics import cost_usd
 from lease_redflag_detector.guardrails.injection import BLOCKING, scan, texts, warning
-from lease_redflag_detector.guardrails.output import strip_images
+from lease_redflag_detector.guardrails.output import (
+    leases,
+    strip_images,
+    unknown_leases,
+)
 from lease_redflag_detector.guardrails.pii import mask
 
 
@@ -351,6 +359,29 @@ async def within(awaitable, timeout: float):
     return await asyncio.wait_for(awaitable, max(timeout, 0))
 
 
+class Lines:
+    """The pieces of the model's text passed on a whole line at a time, each line
+    cleaned (`clean`); what is left of the last line goes with `flush`, at the end of
+    the model call. Returns what `out` returns, which may be awaited."""
+
+    def __init__(self, out: Callable[[str], Any], clean: Callable[[str], str]):
+        self.out = out
+        self.clean = clean
+        self.held = ""
+
+    def __call__(self, piece: str):
+        head, newline, tail = (self.held + piece).rpartition("\n")
+        if not newline:
+            self.held = tail
+            return None
+        self.held = tail
+        return self.out(self.clean(head + newline))
+
+    def flush(self):
+        text, self.held = self.held, ""
+        return self.out(self.clean(text)) if text else None
+
+
 def add_text(message: dict, text: str) -> None:
     """Append a text block to a user message (after its tool results, if any)."""
     content = message["content"]
@@ -467,6 +498,15 @@ class Agent:
                 latency_s=round(latency, 3),
             )
             return Answer(text, StopReason.BLOCKED, 0, 0.0, latency, trace, question)
+        # The leases an answer may name: the ones the user sees, and the ones named in
+        # the conversation; None when there is no registry to ask.
+        allowed = await self.visible(trace)
+        if allowed is not None:
+            for message in [*history, {"role": "user", "content": question}]:
+                if message.get("role") == "user" and isinstance(
+                    message["content"], str
+                ):
+                    allowed |= leases(message["content"])
         self.tools.start_request()
         system = f"{self.system}\n\n{context}" if context else self.system
         messages = [*(dict(m) for m in history), {"role": "user", "content": question}]
@@ -475,17 +515,34 @@ class Agent:
         forced: StopReason | None = None
         estimate = 0.0  # cost of the last model call
 
+        def clean(text: str) -> str:
+            """A line of the stream, checked as the answer is (`finish`)."""
+            text = strip_images(text)[0]
+            if allowed is not None:
+                text = unknown_leases(text, allowed)[0]
+            return mask(text)[0]
+
         def finish(text: str, reason: StopReason, steps: int) -> Answer:
             latency = self.clock() - start
             text = text.strip() or NO_ANSWER.format(reason=reason)
             text, images = strip_images(text)
-            if images:
-                trace.add("guardrail", where="answer", removed=images)
+            unknown = []
+            if allowed is not None:
+                text, unknown = unknown_leases(text, allowed)
+            text, found = mask(text)
+            if images or unknown:
+                trace.add(
+                    "guardrail",
+                    where="answer",
+                    removed=images or None,
+                    unknown_leases=unknown or None,
+                )
             trace.add(
                 "stop",
                 reason=reason,
                 steps=steps,
                 answer=text,
+                pii=dict(found) or None,
                 cost_usd=round(trace.cost_usd, 6),
                 latency_s=round(latency, 3),
             )
@@ -504,19 +561,24 @@ class Agent:
             else:
                 timeout = deadline - began - self.limits.reserve_s
             usage = Usage()
+            lines = Lines(partial(on_text, step), clean) if on_text else None
             try:
-                reply = await within(
-                    self.call_model(
-                        system,
-                        messages,
-                        schemas,
-                        bool(forced),
+                try:
+                    reply = await within(
+                        self.call_model(
+                            system,
+                            messages,
+                            schemas,
+                            bool(forced),
+                            timeout,
+                            lines,
+                            usage,
+                        ),
                         timeout,
-                        partial(on_text, step) if on_text else None,
-                        usage,
-                    ),
-                    timeout,
-                )
+                    )
+                finally:
+                    if lines:
+                        await maybe_await(lines.flush())
             except TimeoutError:
                 trace.charge(
                     "model_timeout",
@@ -570,6 +632,20 @@ class Agent:
                 )
             messages.append({"role": "user", "content": results})
         raise AssertionError("the last step always answers")  # pragma: no cover
+
+    async def visible(self, trace: Trace) -> set[str] | None:
+        """The leases the user's search shows, awaited, with no thread of the pool
+        the tools share (`RegistryClient.arun`). A registry that fails leaves none:
+        the answer may then name only the leases of the conversation."""
+        get = getattr(self.tools, "visible_leases", None)
+        if get is None:
+            return None
+        try:
+            found = await maybe_await(get())
+        except Exception as e:  # noqa: BLE001 - the answer is checked all the same
+            trace.add("guardrail_error", error=f"{type(e).__name__}: {e}")
+            return set()
+        return None if found is None else set(found)
 
     async def check(
         self,
@@ -718,11 +794,16 @@ class Agent:
 
 def close_quietly(runner: asyncio.Runner) -> None:
     """Close the event loop of `run` when its agent is collected; collected while
-    another loop runs in this thread (a test, a server), it is left to the process."""
+    another loop runs in this thread (a test, a server), it is left to the process.
+
+    The garbage collector calls this in whatever thread it runs in, even one that is
+    still starting while another waits for it; closing the runner waits for the
+    threads of its pool, so it is done in a thread of its own, and nothing here
+    waits."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:  # no loop runs here: the runner's own may be closed
-        runner.close()
+        threading.Thread(target=runner.close, daemon=True).start()
 
 
 def after_stop(trace: Trace, step: int, call: ToolCall, thread: asyncio.Future) -> None:

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -342,3 +343,8 @@ def test_the_redline_and_the_extraction_report_the_texts_their_model_read(
     extract = toolset.extract_red_flags(REGISTRY, config, Drafts())
     priced = extract(LeaseArgs(lease_id=LEASE))
     assert priced.read == [REGISTRY.text(LEASE)] == [extractor.text]
+
+
+def test_the_agents_toolbox_knows_the_leases_its_user_sees(tmp_path):
+    visible = asyncio.run(toolbox_without_search(tmp_path).visible_leases())
+    assert LEASE in visible and "lease_56855" not in visible  # another entity's

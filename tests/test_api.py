@@ -108,6 +108,9 @@ class FakeRegistry:
             raise ToolError(f"Unknown lease {lease_id}.")
         return {"lease_id": lease_id}
 
+    def listed(self):
+        return {"lease_1", "lease_55572"}
+
 
 def fake_redis() -> ArqRedis:
     return ArqRedis(connection_pool=fakeredis.aioredis.FakeRedis().connection_pool)
@@ -156,7 +159,8 @@ class FakeServices:
                     side_effect=True,
                     retry_safe=False,
                 )
-            ]
+            ],
+            visible=self.registries.listed,
         )
         model = Model(*self.replies)
         self.models.append(model)
@@ -295,8 +299,8 @@ def test_the_stream_sends_the_pending_action_the_tool_the_text_and_the_answer(tm
         "text/event-stream"
     )
     got = events(r.text)
-    assert [k for k, _ in got] == ["pending", "tool", "text", "text", "done"]
-    assert '"step": 2' in got[2][1] and "Чекає на вас." in got[-1][1]
+    assert [k for k, _ in got] == ["pending", "tool", "text", "done"]  # one line
+    assert '"step": 2' in got[2][1] and "Чекає на вас." in got[2][1]
 
 
 def test_the_stream_ends_with_an_error_when_the_model_is_unavailable(tmp_path):
@@ -442,6 +446,15 @@ def test_a_role_in_a_question_is_noted_not_refused(tmp_path):
     events = [json.loads(line) for line in path.read_text().splitlines()]
     [event] = [e for e in events if e["kind"] == "guardrail"]
     assert event["kinds"] == ["role"] and not event["blocked"]
+
+
+def test_an_answer_names_no_lease_the_user_may_not_see_and_is_cached_so(tmp_path):
+    services = FakeServices(tmp_path, final("Схожий пункт у lease_2 і lease_55572."))
+    api = client(services)
+    first = ask(api, "Де ще є такий пункт?").json()
+    second = ask(api, "Де ще є такий пункт?").json()
+    assert first["answer"] == "Схожий пункт у [невідомий договір] і lease_55572."
+    assert second["cached"] and second["answer"] == first["answer"]
 
 
 def test_a_new_prompt_or_a_new_note_is_a_new_answer(tmp_path):
