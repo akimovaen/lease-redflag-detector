@@ -48,8 +48,8 @@ me, not an independent lawyer.
    on her yes; memory, feedback and tests of its behaviour.
 4. **Service.** API, auth, monitoring, cost tracking.
 
-Current stage: 4, in progress: the API, the guardrails and the monitoring are done;
-cost and latency work comes next.
+All four stages are done; what each showed is in [REPORT.md](REPORT.md), what it
+taught in [REFLECTION.md](REFLECTION.md).
 
 ## Results
 
@@ -110,6 +110,14 @@ Guardrails in Stage 4). When Claude is down, a local model (qwen3:8b) answers
 questions, marked as degraded; in a live check both of its answers were wrong
 ([results/api/2026-12-05_fallback-check](results/api/2026-12-05_fallback-check/README.md)),
 which is why the mark is there.
+
+Stage 4, cost and latency: the prompt cache and parallel tool calls made a question
+half as costly ($2.03 → $1.02 per 1,000) and a full check 16 % cheaper and 23 %
+faster (66 → 51 s), by the means of two benchmark runs through the API; the task set
+and a fresh stage 2 run passed their thresholds on the new configs before they became
+the default ([results/bench](results/bench/README.md); details in
+[REPORT.md](REPORT.md#report--stage-4-service)). A demo page at `/demo` asks, checks
+and confirms through the same API.
 
 ## Stage 2: RAG
 
@@ -447,8 +455,9 @@ MCP Inspector command was not run.
 The agent of stage 3 behind an HTTP API, with keys, limits, a cache and background
 jobs (`src/lease_redflag_detector/api/`), guardrails around the model
 (`src/lease_redflag_detector/guardrails/`), and the means to watch it: trace ids,
-JSON logs, metrics, an alert and a local model for when Claude is down. Cost and
-latency work comes next.
+JSON logs, metrics, an alert and a local model for when Claude is down; and a pass on
+cost and latency, with a demo page. What the runs showed is in
+[REPORT.md](REPORT.md#report--stage-4-service).
 
 ### Architecture
 
@@ -792,14 +801,24 @@ make bench-table                          # results/bench/README.md, no model
 ### Running it
 
 ```sh
-make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_URL)
+docker run -d -p 6379:6379 redis:7.4-alpine   # Redis, if none runs yet (REDIS_URL of .env)
+make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_URL);
+                #   the first start downloads the search models (about 3 GB)
 make worker     # the background checks, on the same Redis
 docker compose up --build   # or both with Redis, keys from .env; the first start
                             #   downloads the search models (about 3 GB): about 8 min here
 ollama serve    # the local model, on this machine, only if it should answer when
                 #   Claude is down (FALLBACK_MODEL=qwen3:8b; empty turns it off)
 curl -s localhost:8000/metrics   # what Prometheus would read
+curl -s localhost:8000/stats     # a few sums of it, for the demo page
+open http://127.0.0.1:8000/demo  # the demo page: a key of API_KEYS typed in, then
+                                 #   ask, check a lease, answer Yes or No
 ```
+
+The demo page is one HTML file (`api/demo.html`) with nothing loaded from elsewhere:
+the key stays in the page's memory, the model's text is shown as text, never as
+HTML, and a Content-Security-Policy lets it talk to this server alone. A check that no
+worker takes for 30 s says so.
 
 Ollama runs on the host, not in a container: on a Mac a container has no GPU, so the
 model would run on the CPU alone (not measured here). Compose reaches it at
@@ -868,7 +887,9 @@ results/rag/    # stage 2: retrieval/ and generation/ runs with history.md,
 results/agent/  # stage 3: runs of the agent tasks with their traces, history.md;
                 #   final_summary.md, search_behaviour.md, phrase_counts.md, the
                 #   injected lease checks
-results/api/    # stage 4: the latency of a check in the container
+results/api/    # stage 4: live checks of the API: the container, a traced check, the
+                #   local model, the demo page, a clean checkout
+results/bench/  # stage 4: the cost and latency benchmark, before and after
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest
@@ -878,16 +899,19 @@ data/processed/ # caches: embeddings (not in git), reranker scores (committed fo
 data/agent/     # stage 3: approval queue, notes, feedback; stage 4: actions waiting,
                 #   API traces (local SQLite and files, not in git)
 scripts/        # dataset and corpus building, golden set tools, evals, LLM judge,
-                #   chunking comparison, run merging; agent evals and their analysis
+                #   chunking comparison, run merging; agent evals and their analysis;
+                #   the guardrails eval, the benchmark and its table
 evals/          # stage 2 eval sets: red flags with expected passages and answers,
                 #   the lawyer's grades for judge calibration, CI thresholds;
                 #   stage 3 agent tasks (agent_tasks.toml); stage 4 attacks and
-                #   normal texts (injection_detector.toml)
+                #   normal texts (injection_detector.toml), the benchmark's set
+                #   (benchmark.toml)
 docs/           # improvement ideas by level
 notebooks/      # experiments
 tests/
 .github/workflows/  # CI: evals.yml on every push, retrieval.yml when search can change,
-                    #   docker.yml when the image can change
+                    #   docker.yml when the image can change, monitoring.yml when
+                    #   the alert can
 Dockerfile, compose.yaml  # stage 4: the API, its worker and Redis
 ```
 
@@ -907,7 +931,9 @@ One command per stage, each on its production config:
 | 1 | `make run` | extracts fields and red flags from the 30 evaluation texts and scores them | about $0.1 with Haiku |
 | 2 | `make evals` | redlines for the 24 red flags of the eval set, the LLM judges, scores, thresholds | about $0.6 |
 | 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.19 |
-| all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls |
+| 4 | `make guardrails NAME=…` | the rules for instructions and the personal data masks on saved texts | no API calls |
+| 4 | `BENCH_KEY=… make bench NAME=…` | cost and latency through the running API and worker | about $0.15–0.25 |
+| all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls; the first run downloads the embedding model (about 1.1 GB) |
 
 Run the extraction for one config and score all runs:
 

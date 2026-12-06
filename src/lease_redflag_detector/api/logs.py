@@ -13,8 +13,8 @@ what happened, never what was asked or answered: the question and the answer are
 the trace, which fewer people read. The text of a line and of an exception is masked
 all the same (`guardrails/pii.py`), since an error may quote what it failed on. The
 API writes one line per request (`request`): its method and path, status, user and
-seconds; not for a `/health` or `/metrics` that answered, which compose and
-Prometheus ask every few seconds and would drown the lawyers' requests. A request that breaks is answered here, with its id, and logged with it.
+seconds; not for a `/health`, `/metrics` or `/stats` that answered, which compose,
+Prometheus and the demo page ask every few seconds and would drown the lawyers' requests. A request that breaks is answered here, with its id, and logged with it.
 
 arq's own lines on a job (taken, done) are written outside the job and have no trace
 id; they name the job, and the worker's `check started` line ties the job to its id.
@@ -35,7 +35,9 @@ TRACE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "trace_id", default=None
 )
 HEADER = b"x-trace-id"
-QUIET = {"/health", "/metrics"}  # no `request` line when they answer 200
+# no `request` line when they answer 200: asked every few seconds (the demo page
+# reads /stats every five)
+QUIET = {"/health", "/metrics", "/stats"}
 
 log = logging.getLogger("lease_redflag_detector.api")
 

@@ -70,7 +70,12 @@ from arq.jobs import Job, JobStatus
 from arq.worker import JobExecutionFailed
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from redis.exceptions import RedisError
@@ -112,6 +117,15 @@ from lease_redflag_detector.guardrails.pii import mask
 ROOT = Path(__file__).resolve().parents[3]
 log = logging.getLogger("lease_redflag_detector.api.app")  # not __main__ under -m
 CONFIG = ROOT / "configs" / "agent-haiku-v6.toml"
+DEMO = Path(__file__).with_name("demo.html")
+# The demo page may run its own inline script and styles and talk to this server
+# alone: a slip that ever showed the model's text as HTML could then neither load a
+# script from elsewhere nor send the key out.
+DEMO_POLICY = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'none'"
+)
 TRACES = ROOT / "data" / "agent" / "traces"
 RETRY_AFTER_S = 30  # when the model is unavailable
 CHECK = "check_lease"  # the job of the worker
@@ -700,10 +714,8 @@ def create_app(lifespan=lifespan) -> FastAPI:
     async def health() -> dict:
         return {"status": "ok"}
 
-    @app.get("/metrics", response_class=PlainTextResponse)
-    async def prometheus(services: ServicesDep) -> PlainTextResponse:
-        """The metrics of the API and its workers, for Prometheus: no key, since no
-        metric holds a user or a key (`api/metrics.py`)."""
+    async def collected(services: Services) -> bytes:
+        """The metrics of the API and its workers, read now."""
         workers = {}
         try:  # here, not in a thread: the pool the tools share may be full
             metrics.TRACES_BYTES.set(retention.size(services.traces))
@@ -715,8 +727,28 @@ def create_app(lifespan=lifespan) -> FastAPI:
             workers = await metrics.snapshots(services.jobs)
         except (RedisError, OSError) as e:  # the API's own metrics all the same
             log.warning("Redis unavailable for the metrics: %s", e)
+        return metrics.exposition(workers)
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def prometheus(services: ServicesDep) -> PlainTextResponse:
+        """The metrics of the API and its workers, for Prometheus: no key, since no
+        metric holds a user or a key (`api/metrics.py`)."""
         return PlainTextResponse(
-            metrics.exposition(workers), media_type=CONTENT_TYPE_LATEST
+            await collected(services), media_type=CONTENT_TYPE_LATEST
+        )
+
+    @app.get("/stats")
+    async def summary(services: ServicesDep) -> dict:
+        """A few sums of the metrics for the demo page; no key, as `/metrics`."""
+        return metrics.stats((await collected(services)).decode())
+
+    @app.get("/demo", response_class=HTMLResponse)
+    async def demo() -> HTMLResponse:
+        """A page to try the API by hand: the key is typed in and kept by the page
+        alone, and every request goes to the endpoints above."""
+        return HTMLResponse(
+            DEMO.read_text(encoding="utf-8"),
+            headers={"Content-Security-Policy": DEMO_POLICY},
         )
 
     @app.post(

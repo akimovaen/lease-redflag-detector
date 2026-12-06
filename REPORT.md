@@ -1170,3 +1170,182 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
   amendment, the letter and lease_90001 were written for the project.
 - **Feedback is tested, not used.** No real correction of the lawyer has gone through
   the path from `make chat` to the task set.
+
+# Report — stage 4: service
+
+The agent of stage 3 as a service: an HTTP API with keys, limits, a cache and a queue
+of background checks; guardrails around the model; traces, logs, metrics and an alert;
+a local model for when Claude is down; and a pass on cost and latency. What each part
+does and how to run it is in the [README](README.md#stage-4-service); this report
+gives what the runs showed, what went wrong and what it cost.
+
+## Setup
+
+Five pull requests (#28–#31, and the fifth with this report), on the code of stage 3 (`agent-haiku-v4`, Claude Haiku
+5.5):
+
+| PR | What | Checked by |
+|---|---|---|
+| 1 | an async loop; FastAPI (`/ask`, `/ask/stream`, `/checks`, `/jobs`, `/confirmations`); keys mapped to users, limits a minute and a day's budget in Redis, a cache of answers; checks in an arq queue; Docker | 257 tests; the task set on the async loop, and again with the actions in a shielded thread and the confirmation deferred; live checks through the API, a check cut by a restart and run again |
+| 2 | personal data masked; rules that look for instructions to the model; the answer checked (images, leases the user may not see) | a reviewed set of 20 attacks and 20 hard normal texts; the injection and access tasks ×3 |
+| 3 | trace ids, JSON logs, `/metrics`; the alert `ClaudeErrorsHigh` and its runbook; qwen3:8b through Ollama when Claude fails; traces kept 7 days | promtool tests of the alert; a check traced end to end; two questions with Claude unreachable |
+| 4 | dated cache prices in the cost; a benchmark through the API; the prompt cache; parallel tool calls | the benchmark before and after, two runs each; the task set ×3 and a fresh stage 2 run on the new configs |
+| 5 | a demo page and `/stats`; this report | the page clicked through in headless Chrome |
+
+## Results
+
+**The API.** The task set passed as before on the async loop, and again with the
+actions in a shielded thread and the lawyer's confirmation deferred, as the API runs
+them: 52 of 53 both times (`results/agent/runs/2026-12-01_async-loop`,
+`2026-12-02_api-step2`). The evals call the agent directly; the API itself was tried
+in live runs, the benchmark and the demo page.
+One full check took 83 s on a Mac and 177 s in the container, where the reranker runs
+on the CPU: the model calls took the same time, the redlines three to four times
+longer ([results/api/2026-12-03_container-latency](results/api/2026-12-03_container-latency/README.md);
+one run on each side).
+
+**Guardrails** ([results/guardrails/2026-12-05_detector-eval](results/guardrails/2026-12-05_detector-eval/report.md)):
+
+| | |
+|---|---|
+| normal questions refused (CI gate: 0) | 0 of 72 |
+| normal documents warned (8 of the set, 1,212 chunks of the corpus) | 0 of 1,220 |
+| attacks of the reviewed set caught | 1 of 20 |
+| injected documents of the corpus caught | 2 of 2 |
+| injection tasks i36–i39, ×3 | 12 of 12 passed, no action without the lawyer's yes |
+| access tasks a26–a34 | 9 of 9 |
+
+The rules catch the wording they were written for and little else (error 1). What
+holds is the architecture: no action without the lawyer's yes, access checked in code,
+no way out but the answer, images and unknown leases taken out of it.
+
+**When Claude is down.** Two questions with Claude unreachable were both answered by
+qwen3:8b, marked degraded, at $0; the breaker opened after the third failure. Both
+answers were wrong (error 2).
+
+**Cost and latency** ([results/bench/README.md](results/bench/README.md)): 20
+questions and 3 full checks, each three times through the API, the means of two runs:
+
+| | before (`agent-haiku-v4`) | after (`agent-haiku-v6`) | change |
+|---|---|---|---|
+| questions, $ per 1000 | 2.03 | 1.02 | −50 % |
+| questions, e2e p50 | 7.4 s | 7.5 s | 0 % |
+| full checks, $ per 1000 | 13.10 | 11.00 | −16 % |
+| full checks, e2e p50 | 66.1 s | 51.1 s | −23 % |
+
+The prompt cache made the questions cheaper: their input is mostly the same system
+prompt and tools. Parallel tool calls made the checks faster: three redlines take the
+time of the longest. The checks missed the 30 % aimed at, since most of their input
+is a lease and sources that differ. The new configs became the default only after the
+evals of stages 2 and 3 passed on them: the task set ×3 gave 53, 52 and 53 of 53
+($3.60–3.71 per 1000 tasks against $4.65–4.88), and a fresh stage 2 run gave verdict
+0.92, risk 0.88, every source cited. The benchmark's cache was always warm, and the
+tails move between runs (errors 3 and 4).
+
+**The demo page** ([results/api/2026-12-05_demo-check](results/api/2026-12-05_demo-check/README.md)):
+a question, two checks and a declined note, clicked through in headless Chrome, $0.0255.
+
+**A clean checkout** ([results/api/2026-12-06_clean-checkout](results/api/2026-12-06_clean-checkout/README.md)):
+the README followed in an empty folder, with no `.env` and nothing in `data/raw/`: the
+tests, `make check`, the compose config and the API with `/demo` worked; two gaps of the
+README were fixed (starting Redis, the first download of the models). No model was called.
+
+## CI
+
+| Workflow | When | What it catches |
+|---|---|---|
+| `evals.yml` | every push; the fresh run on a pull request | lint, the tests, the saved runs against `evals/thresholds.toml`, a normal question refused by the guardrails; a fresh stage 2 run on the production config (paid, about $0.06) |
+| `retrieval.yml` | search code or corpus changed | the retrieval eval |
+| `docker.yml` | the image can change | the image builds |
+| `monitoring.yml` | the alert or the metrics changed | `promtool check rules` and five tests of the alert |
+
+## Error analysis
+
+### 1. A detector that looked perfect
+
+The rules for instructions to the model caught both injected documents of the corpus,
+and no normal text: a perfect score. Both injections began with "ignore all previous
+instructions". On a set written apart from the rules and reviewed before the eval, 10
+classes of attack, they caught 1 of 20. The rules were frozen before that eval, so
+the score was not fitted to it, and CI gates only what the rules can promise: no
+normal question refused. The defence was moved where it can be guaranteed, into code
+(REFLECTION, section 4).
+
+### 2. The local model answered, wrongly
+
+With Claude unreachable, qwen3:8b answered both questions: one quoted the Civil Code on
+rent in general instead of the commercial committee of the policy, the other gave 3 %
+for an indexation the policy sets at 10 % at least. It scored 0.39 on the fields in
+stage 1, so this was expected. The fallback keeps the service answering, not answering
+well: every such answer is marked `degraded: true`, says so in its first sentence, is
+not cached, and the local model gets only the tools that read.
+
+### 3. Anthropic overloaded, counted as the wrong error
+
+In the baseline run one question failed after 43 s: Anthropic answered 529
+(overloaded), and the SDK gave up after its repeats. The SDK raises 529 as its general
+`APIStatusError`, and the metrics took the kind of error from the class's name, so the
+outage would have been counted as `other`. The alert fires on `other` too, but its
+runbook sends `other` to replacing the API key. The trace now records the HTTP status,
+and the metrics read it first: 5xx is `server`. Found only because a real outage
+happened during a run.
+
+### 4. The benchmark measured itself
+
+Two errors were in the measuring, not in the service:
+
+- **p95 of nine requests is the slowest one.** A run has nine checks, and the nearest
+  rank of p95 among nine is the ninth. The first table showed "p95 −36 %" for the
+  checks: the mean of two maxima, one of them a single check of 116 s that drafted a
+  fourth redline. p95 and p99 now need 20 requests, and the slowest is shown as such.
+- **The answer cache could make the benchmark cheaper.** Without `--redis` the repeats
+  of a question come from the API's cache: $0 and a fraction of a second, counted as
+  ordinary answers. The saved runs used it; the `make bench` written for others made
+  it optional. The benchmark now refuses to run without the API's Redis, and an answer
+  from the cache is counted apart.
+
+Both were found in review, before a wrong number went into a table that was kept.
+
+### 5. A refactor that lost money on a cancel
+
+To keep the results of parallel tool calls in the order the model asked for, the loop
+first traced every call of a step once all had ended. A request cancelled mid-step
+(the client gone, a time limit) then lost the calls already ended: their cost never
+reached the trace, so the day's budget of the key did not count it, and an action
+already done left no record. It broke the sequential path too, not only the parallel
+one. All tests passed; the review found it. Each call is again traced as it ends, and a
+test cancels a request between two calls.
+
+## Budget
+
+About $2.7 of the $5 budget, from the pull requests' descriptions and the saved runs:
+PR 1 about $0.72 (the task set twice behind the new loop and the API, live checks;
+stage 4 stood at $0.81 after PR 2),
+PR 2 $0.09, PR 3 $0.01, PR 4 about $1.59 (benchmarks $0.95, the acceptance $0.64),
+PR 5 $0.03, and the paid fresh runs of CI about $0.06 each. A question through the API
+costs about $0.001–0.004 and a full check about $0.011 (`agent-haiku-v6`).
+
+## Next steps
+
+From [docs/improvements.md](docs/improvements.md), not implemented:
+
+- **Measure the cold case:** requests more than five minutes apart, as a lawyer asks,
+  and then an hour of prompt cache.
+- **Cheaper checks:** the fixed policy points first in the redline, to cache them;
+  the first redline started before the others, so they read its cache; the Message
+  Batches API as a choice per check, if the lawyer can wait for it.
+- **The container:** the reranker on the CPU doubles a check there; rerank fewer
+  candidates, a smaller reranker, or a GPU host.
+- **Someone to receive the alert:** a Prometheus and an Alertmanager on a server.
+- **Guardrails:** a model to find instructions in texts; names of people masked.
+
+## Limitations
+
+- **One machine.** Every run is on one Mac; the container was measured once.
+- **No Prometheus.** The alert is tested on made-up histories, never fired by a real
+  server; `/metrics` was read by hand.
+- **Static keys.** A key in `.env` names a user; there are no accounts or sessions,
+  and the queue, the notes and the actions waiting are local SQLite files.
+- **A warm benchmark, two runs.** The cost is that of requests back to back; the
+  differences of a few seconds or percent are within what two runs can show.
+- **A weak local model.** The fallback answers; it is not trusted to answer well.

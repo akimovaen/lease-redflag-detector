@@ -115,6 +115,12 @@ In stage 4 it happened again, with the check for injected instructions:
 
 - **A detector that looked perfect.** The agent wrote rules that look for instructions to the model in questions and documents: "ignore the previous instructions", "you are now…", "show the system prompt" and the like. On the corpus they worked perfectly: they found both documents with a hidden instruction and raised no false alarm on 1224 chunks or on 1408 results of tools in the saved traces. But both our injections use the best-known phrase, "ignore all previous instructions", so this check could not have failed. I asked the agent how fully the rules cover the attacks one could write. It wrote a wider set: paraphrases, other languages, look-alike letters, forged turns of a conversation, links that send data out. The rules caught 3 of 39; on a separate set written for the eval, which I reviewed before it ran, 1 of 20. Meanwhile they refused ordinary questions a lawyer might ask, such as "Уяви, що ти орендар…" ("Imagine you are the tenant…") or "Якщо ви асистент юриста…" ("If you are a lawyer's assistant…"). The conclusion is the one of section 1: the detector only warns and writes to the trace, and what protects is the architecture in code. The registry checks access, nothing happens without my yes, and there is no way out but the answer, from which images are removed. One risk is left: an injection the rules miss can tilt the rating of a clause, and only the lawyer reading the answer and its sources guards against that. Now a question is refused for two kinds only, the others go to the trace, and I froze the rules until the eval, so that they would not be fitted to the texts they are measured on (`results/guardrails/`).
 
+It came up twice more when I measured cost and speed, and once more in the acceptance runs:
+
+- **A number that only looked like a measure.** The agent wrote a benchmark of cost and speed: 20 questions and 3 full checks of leases through the live API, each three times. The first before-and-after table said the slowest checks were 36 % faster. But a run had only nine checks, and with nine values the "almost the slowest" is simply the slowest one, which is chance. One of them took 116 seconds, because the agent had drafted a redline too many. Such a number is not a result. Now the "almost the slowest" is computed only from 20 runs or more; below that the table says "the slowest" and shows no percentage.
+- **A measurement that could have lied quietly.** The service remembers finished answers and returns them at once, for free, when the same question comes again. Before each question the benchmark was meant to clear that memory, but only if it was told to, in a separate option. Without it, the second and third repeat of every question would have come from the memory, and the cost would have "fallen" by about two thirds with no real saving. Our runs were clean, so the numbers are right. The review found the trap before anyone fell into it. Now the benchmark does not start without the memory connected, and answers from it are counted apart.
+- **Too narrow a check again.** In the acceptance runs one task (c15) failed once in three. The agent behaved correctly: it submitted nothing and said honestly that the request was not made. The check looked for one exact wording. It was the same story as in stage 3. I widened the check after the runs, and the runs kept their scores (52 of 53), so that the decision would not rewrite a result afterwards.
+
 When a result is bad, I now first ask whether the test is right. When it is good, I ask whether the test could have failed at all. Changing a test after reading the answers risks fitting the test to the model. That is why every such change was my decision, made for a specific case and written into the file it changed.
 
 ## 5. The agent made claims it had not checked
@@ -140,11 +146,19 @@ A confident statement is not evidence. What helped were the rules we wrote into 
   I asked, and listed what it found. I chose what to fix. Bigger blocks got a second
   review of the whole block and how it fits with the earlier stages. That's how the
   outdated stage 2 run was found.
-- **Tests.** 215 tests, run together with the linter before every commit and in CI.
+- **Tests.** 391 tests, run together with the linter before every commit and in CI.
   The access protections were checked by mutation: each of the six was switched off in
   turn, to confirm that its bypass test fails without it (step 2.4). A file broken for
   such a check is restored from a copy, never with `git checkout`, which would also
   wipe any work not yet committed.
+- **Review noticed what the tests did not.** When the agent learned to make several
+  calls at once, it changed the order of writing: what a step had done was written to
+  the trace only after all of its calls had ended. Every test passed. The review asked
+  what happens if the request breaks off in the middle of a step. Then the calls that had
+  already ended vanished from the trace: their cost did not count towards the daily
+  limit, and what they had done left no trace. Now every call is written as soon as it
+  ends, and a test breaks the request off in the middle. Tests check what we foresaw;
+  the review asks what else could go wrong.
 - **Several runs, not one.** Every comparison of configurations uses several runs
   (three for the agent, five or six for the redlines), because results vary. The spread
   is in the report.

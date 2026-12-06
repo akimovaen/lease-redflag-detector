@@ -1,0 +1,365 @@
+<!doctype html>
+<!--
+  The demo page of the API (GET /demo): one file, no build, nothing loaded from
+  elsewhere. The key is typed in and kept in this page's memory alone; every request
+  goes to the API's own endpoints. Text from the model is shown as text, never as HTML.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lease Red Flags</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66;
+    --line: #dddad3; --accent: #1f5f8b; --ok: #2e7d4f; --warn: #a8601a; --bad: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #a3a19b;
+      --line: #34332f; --accent: #7cb4dc; --ok: #77c29a; --warn: #e0a560; --bad: #ef8a83;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  input[type=text], input[type=password], textarea {
+    width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); font: inherit;
+  }
+  textarea { min-height: 70px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  button {
+    padding: 7px 14px; border: 1px solid var(--accent); border-radius: 6px;
+    background: var(--accent); color: var(--panel); font: inherit; cursor: pointer;
+  }
+  button.plain { background: transparent; color: var(--accent); }
+  button.no { border-color: var(--bad); background: transparent; color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .answer { white-space: pre-wrap; margin-top: 12px; min-height: 1.5em; }
+  .meta { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .tools { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .tool.bad { color: var(--bad); }
+  .error { color: var(--bad); white-space: pre-wrap; }
+  .degraded { color: var(--warn); font-weight: 600; }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-top: 10px; }
+  .card .q { white-space: pre-wrap; }
+  .status { font-size: 13px; color: var(--muted); }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lease red flags</h1>
+  <p class="sub">The agent of the landlord's lawyer, through its API. Answers are in Ukrainian.</p>
+
+  <div class="grid">
+    <div>
+      <section>
+        <h2>Key</h2>
+        <label for="key">A key of API_KEYS (kept by this page only, until it is closed)</label>
+        <input id="key" type="password" autocomplete="off">
+      </section>
+
+      <section>
+        <h2>Question</h2>
+        <label for="question">To the agent</label>
+        <textarea id="question" maxlength="2000">Хто погоджує поступки орендарю?</textarea>
+        <div class="row">
+          <button id="ask">Ask</button>
+          <button id="stop" class="plain" disabled>Stop</button>
+        </div>
+        <div id="tools" class="tools"></div>
+        <div id="answer" class="answer"></div>
+        <div id="ask-meta" class="meta"></div>
+      </section>
+
+      <section>
+        <h2>Full check</h2>
+        <label for="lease">Lease</label>
+        <input id="lease" type="text" value="lease_55572">
+        <div class="row">
+          <label style="margin:0"><input id="submit" type="checkbox"> also submit for the committee's review (waits for your yes)</label>
+        </div>
+        <div class="row"><button id="check">Check</button></div>
+        <div id="job" class="status"></div>
+        <div id="check-answer" class="answer"></div>
+        <div id="check-meta" class="meta"></div>
+      </section>
+    </div>
+
+    <div>
+      <section>
+        <h2>Waiting for your yes</h2>
+        <div class="row"><button id="refresh" class="plain">Refresh</button></div>
+        <div id="pending"><p class="status">Nothing yet.</p></div>
+      </section>
+
+      <section>
+        <h2>Service</h2>
+        <dl id="stats"><dt>…</dt><dd></dd></dl>
+        <p class="hint">From GET /stats, every 5 s; counted since each process started.</p>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;  // text, never HTML
+  if (cls) node.className = cls;
+  return node;
+}
+
+function headers() {
+  return { "X-API-Key": $("key").value.trim(), "Content-Type": "application/json" };
+}
+
+async function failure(response) {
+  let detail = response.statusText;
+  try { detail = (await response.json()).detail || detail; } catch (e) {}
+  const retry = response.headers.get("Retry-After");
+  return `${response.status}: ${detail}` + (retry ? ` (retry after ${retry} s)` : "");
+}
+
+function meta(target, out) {
+  const parts = [
+    `${out.stop_reason}`, `${out.steps} steps`, `$${Number(out.cost_usd).toFixed(4)}`,
+    `${Number(out.latency_s).toFixed(1)} s`, `trace ${out.trace_id}`,
+  ];
+  if (out.cached) parts.push("from the cache");
+  target.replaceChildren(el("span", parts.join(" · ")));
+  if (out.degraded) {
+    target.prepend(el("div", "Claude was down: the local model answered, weaker.", "degraded"));
+  }
+}
+
+// The question, through the stream
+
+let controller = null;
+
+async function ask() {
+  const question = $("question").value.trim();
+  if (!question) return;
+  $("answer").textContent = ""; $("tools").replaceChildren(); $("ask-meta").replaceChildren();
+  $("ask").disabled = true; $("stop").disabled = false;
+  controller = new AbortController();
+  let step = null;
+  try {
+    const response = await fetch("/ask/stream", {
+      method: "POST", headers: headers(), body: JSON.stringify({ question }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      $("answer").replaceChildren(el("span", await failure(response), "error"));
+      return;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        let kind = "message", data = "";
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event: ")) kind = line.slice(7);
+          else if (line.startsWith("data: ")) data += line.slice(6);
+        }
+        if (!data) continue;
+        const payload = JSON.parse(data);
+        if (kind === "text") {
+          if (step !== null && payload.step !== step) $("answer").textContent += "\n\n";
+          step = payload.step;
+          $("answer").textContent += payload.text;
+        } else if (kind === "tool") {
+          const name = `${payload.name}${payload.ok ? "" : " (failed)"}`;
+          if ($("tools").childNodes.length) $("tools").append(", ");
+          $("tools").append(el("span", name, payload.ok ? "tool" : "tool bad"));
+        } else if (kind === "pending") {
+          refresh();
+        } else if (kind === "done") {
+          $("answer").textContent = payload.answer;  // the answer as checked, final
+          meta($("ask-meta"), payload);
+          if (payload.pending && payload.pending.length) refresh();
+        } else if (kind === "error") {
+          $("answer").append(el("div", `${payload.status}: ${payload.detail} (trace ${payload.trace_id})`, "error"));
+        }
+      }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") $("answer").append(el("div", String(e), "error"));
+    else $("answer").append(el("div", "Stopped.", "status"));
+  } finally {
+    $("ask").disabled = false; $("stop").disabled = true; controller = null;
+  }
+}
+
+// A full check, through the queue
+
+const NO_WORKER_S = 30;  // queued this long: no worker has taken it
+const CHECK_WAIT_S = 600;  // as the benchmark: a job's own limit is 300 s
+
+async function check() {
+  const lease_id = $("lease").value.trim();
+  $("check-answer").textContent = ""; $("check-meta").replaceChildren();
+  $("check").disabled = true;
+  try {
+    const response = await fetch("/checks", {
+      method: "POST", headers: headers(),
+      body: JSON.stringify({ lease_id, submit: $("submit").checked }),
+    });
+    if (!response.ok) {
+      $("job").replaceChildren(el("span", await failure(response), "error"));
+      return;
+    }
+    let job = await response.json();
+    const began = Date.now();
+    while (job.status === "queued" || job.status === "in_progress") {
+      const waited = Math.round((Date.now() - began) / 1000);
+      $("job").textContent = `Job ${job.id}: ${job.status.replace("_", " ")}, ${waited} s`;
+      if (job.status === "queued" && waited >= NO_WORKER_S) {
+        $("job").append(el("div", "No worker has taken it yet: is make worker running?", "degraded"));
+      }
+      if (waited >= CHECK_WAIT_S) {
+        $("job").append(el("div", `Stopped waiting after ${CHECK_WAIT_S} s; GET /jobs/${job.id} still tells how it ends.`, "error"));
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+      const polled = await fetch(`/jobs/${job.id}`, { headers: headers() });
+      if (!polled.ok) {
+        $("job").replaceChildren(el("span", await failure(polled), "error"));
+        return;
+      }
+      job = await polled.json();
+    }
+    const took = Math.round((Date.now() - began) / 1000);
+    if (job.status === "complete" && job.result) {
+      $("job").textContent = `Job ${job.id}: complete in about ${took} s`;
+      $("check-answer").textContent = job.result.answer;
+      meta($("check-meta"), job.result);
+      if (job.result.pending && job.result.pending.length) refresh();
+    } else {
+      $("job").replaceChildren(el("span", `Job ${job.id}: ${job.status}: ${job.detail || ""}`, "error"));
+    }
+  } catch (e) {
+    $("job").replaceChildren(el("span", String(e), "error"));
+  } finally {
+    $("check").disabled = false;
+  }
+}
+
+// The actions that wait for the lawyer's yes
+
+async function refresh() {
+  if (!$("key").value.trim()) return;
+  let response;
+  try {
+    response = await fetch("/confirmations", { headers: headers() });
+  } catch (e) {
+    $("pending").replaceChildren(el("p", String(e), "error"));
+    return;
+  }
+  if (!response.ok) {
+    $("pending").replaceChildren(el("p", await failure(response), "error"));
+    return;
+  }
+  const waiting = await response.json();
+  if (!waiting.length) {
+    $("pending").replaceChildren(el("p", "Nothing waits.", "status"));
+    return;
+  }
+  $("pending").replaceChildren(...waiting.map(card));
+}
+
+function card(action) {
+  const box = el("div", undefined, "card");
+  box.append(el("div", `${action.id} · ${action.tool}`, "status"));
+  box.append(el("div", action.question, "q"));
+  const row = el("div", undefined, "row");
+  const yes = el("button", "Yes");
+  const no = el("button", "No", "no");
+  const result = el("div", undefined, "status");
+  const decide = async (approve) => {
+    yes.disabled = no.disabled = true;
+    let response;
+    try {
+      response = await fetch(`/confirmations/${action.id}`, {
+        method: "POST", headers: headers(), body: JSON.stringify({ approve }),
+      });
+    } catch (e) {
+      // the answer may have reached the server all the same: no second click, but
+      // Refresh shows whether it still waits
+      result.replaceChildren(el("span", `${e}; Refresh shows whether it still waits.`, "error"));
+      return;
+    }
+    if (!response.ok) {
+      result.replaceChildren(el("span", await failure(response), "error"));
+      return;
+    }
+    const out = await response.json();
+    result.textContent = `${out.status}` + (out.result ? `: ${JSON.stringify(out.result)}` : "");
+  };
+  yes.onclick = () => decide(true);
+  no.onclick = () => decide(false);
+  row.append(yes, no);
+  box.append(row, result);
+  return box;
+}
+
+// The service, from /stats
+
+const LABELS = [
+  ["Questions answered", (s) => s.questions.answered],
+  ["… from the cache", (s) => s.questions.from_cache],
+  ["… not answered in full", (s) => s.questions.not_answered_in_full],
+  ["… by the local model", (s) => s.questions.degraded],
+  ["… refused (instructions)", (s) => s.questions.blocked],
+  ["Checks waiting", (s) => s.checks.waiting],
+  ["Checks done", (s) => Object.entries(s.checks.by_outcome).map(([k, v]) => `${k} ${v}`).join(", ") || 0],
+  ["Model calls ok / failed", (s) => `${s.model_calls.ok} / ${s.model_calls.failed}`],
+  ["Refused by the limits", (s) => Object.values(s.refused).reduce((a, b) => a + b, 0)],
+  ["Spent, $", (s) => s.cost_usd.toFixed(4)],
+  ["Spent today on all keys, $", (s) => s.spent_today_usd.toFixed(4)],
+];
+
+async function stats() {
+  try {
+    const response = await fetch("/stats");
+    if (!response.ok) return;
+    const s = await response.json();
+    $("stats").replaceChildren(...LABELS.flatMap(([label, get]) => [el("dt", label), el("dd", String(get(s)))]));
+  } catch (e) { /* the API is restarting: the next read */ }
+}
+
+$("ask").onclick = ask;
+$("stop").onclick = () => controller && controller.abort();
+$("check").onclick = check;
+$("refresh").onclick = refresh;
+$("key").onchange = refresh;
+stats();
+setInterval(stats, 5000);
+</script>
+</body>
+</html>

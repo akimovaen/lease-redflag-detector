@@ -309,3 +309,59 @@ def test_the_loop_records_the_status_of_a_model_error():
     answer = Agent(Down(), NoTools(), "s", Limits(), "{reason}").run("?")
     [event] = [e for e in answer.trace.events if e["kind"] == "model_error"]
     assert event["status"] == 529 and event["error"].startswith("APIStatusError")
+
+
+def test_stats_sum_the_metrics_of_the_api_and_its_workers():
+    worker_text = (
+        "# TYPE check_jobs_total counter\n"
+        'check_jobs_total{outcome="complete"} 3.0\n'
+        'check_jobs_total{outcome="failed"} 1.0\n'
+        "# TYPE answers_total counter\n"
+        'answers_total{stop_reason="final",cached="no"} 4.0\n'
+        "# TYPE cost_usd_total counter\n"
+        'cost_usd_total{model="claude-haiku-5-5"} 0.04\n'
+    )
+    before = metrics.stats(exposition({}).decode())
+    m = TraceMetrics()
+    m.observe({"kind": "request", "model": "claude-s"})
+    m.observe({"kind": "stop", "reason": "final", "latency_s": 1.0})
+    m.observe({"kind": "request", "model": "claude-s"})
+    m.observe({"kind": "stop", "reason": "budget", "latency_s": 1.0})
+    got = metrics.stats(exposition({"w1": worker_text}).decode())
+    q, q0 = got["questions"], before["questions"]
+    assert q["answered"] - q0["answered"] == 2  # the API's; the worker's are checks
+    assert q["not_answered_in_full"] - q0["not_answered_in_full"] == 1
+    assert got["checks"]["by_outcome"] == {"complete": 3, "failed": 1}
+    # the worker's dollars added once; the API's events here cost nothing
+    assert got["cost_usd"] - before["cost_usd"] == pytest.approx(0.04, abs=1e-4)
+    assert set(got) == {
+        "counted_since",
+        "questions",
+        "checks",
+        "model_calls",
+        "refused",
+        "cost_usd",
+        "spent_today_usd",
+    }
+
+
+def test_stats_and_the_demo_page_need_no_key_and_show_none(tmp_path):
+    services = FakeServices(tmp_path, final())
+    api = client(services)
+    ask(api)
+    stats = api.get("/stats")
+    assert stats.status_code == 200 and stats.json()["questions"]["answered"] >= 1
+    assert "lawyer" not in stats.text and LAWYER["X-API-Key"] not in stats.text
+    page = api.get("/demo")
+    assert page.status_code == 200 and page.headers["content-type"].startswith(
+        "text/html"
+    )
+    # one file: nothing loaded from elsewhere, the model's text never as HTML
+    for unsafe in ("<script src", "<link", "http://", "https://", "innerHTML"):
+        assert unsafe not in page.text
+    for endpoint in ("/ask/stream", "/checks", "/jobs/", "/confirmations", "/stats"):
+        assert endpoint in page.text
+    policy = page.headers["content-security-policy"]
+    assert "connect-src 'self'" in policy and "default-src 'none'" in policy
+    assert "frame-ancestors 'none'" in policy
+    assert "No worker has taken it" in page.text  # a check no worker takes
