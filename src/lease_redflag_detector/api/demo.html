@@ -274,7 +274,13 @@ async function check() {
 
 async function refresh() {
   if (!$("key").value.trim()) return;
-  const response = await fetch("/confirmations", { headers: headers() });
+  let response;
+  try {
+    response = await fetch("/confirmations", { headers: headers() });
+  } catch (e) {
+    $("pending").replaceChildren(el("p", String(e), "error"));
+    return;
+  }
   if (!response.ok) {
     $("pending").replaceChildren(el("p", await failure(response), "error"));
     return;
@@ -297,9 +303,17 @@ function card(action) {
   const result = el("div", undefined, "status");
   const decide = async (approve) => {
     yes.disabled = no.disabled = true;
-    const response = await fetch(`/confirmations/${action.id}`, {
-      method: "POST", headers: headers(), body: JSON.stringify({ approve }),
-    });
+    let response;
+    try {
+      response = await fetch(`/confirmations/${action.id}`, {
+        method: "POST", headers: headers(), body: JSON.stringify({ approve }),
+      });
+    } catch (e) {
+      // the answer may have reached the server all the same: no second click, but
+      // Refresh shows whether it still waits
+      result.replaceChildren(el("span", `${e}; Refresh shows whether it still waits.`, "error"));
+      return;
+    }
     if (!response.ok) {
       result.replaceChildren(el("span", await failure(response), "error"));
       return;

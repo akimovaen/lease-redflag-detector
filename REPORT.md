@@ -1245,6 +1245,11 @@ tails move between runs (errors 3 and 4).
 **The demo page** ([results/api/2026-12-05_demo-check](results/api/2026-12-05_demo-check/README.md)):
 a question, two checks and a declined note, clicked through in headless Chrome, $0.0255.
 
+**A clean checkout** ([results/api/2026-12-06_clean-checkout](results/api/2026-12-06_clean-checkout/README.md)):
+the README followed in an empty folder, with no `.env` and nothing in `data/raw/`: the
+tests, `make check`, the compose config and the API with `/demo` worked; two gaps of the
+README were fixed (starting Redis, the first download of the models). No model was called.
+
 ## CI
 
 | Workflow | When | What it catches |

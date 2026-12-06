@@ -801,7 +801,9 @@ make bench-table                          # results/bench/README.md, no model
 ### Running it
 
 ```sh
-make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_URL)
+docker run -d -p 6379:6379 redis:7.4-alpine   # Redis, if none runs yet (REDIS_URL of .env)
+make api        # http://127.0.0.1:8000, the docs at /docs; needs Redis (REDIS_URL);
+                #   the first start downloads the search models (about 3 GB)
 make worker     # the background checks, on the same Redis
 docker compose up --build   # or both with Redis, keys from .env; the first start
                             #   downloads the search models (about 3 GB): about 8 min here
@@ -886,7 +888,7 @@ results/agent/  # stage 3: runs of the agent tasks with their traces, history.md
                 #   final_summary.md, search_behaviour.md, phrase_counts.md, the
                 #   injected lease checks
 results/api/    # stage 4: live checks of the API: the container, a traced check, the
-                #   local model, the demo page
+                #   local model, the demo page, a clean checkout
 results/bench/  # stage 4: the cost and latency benchmark, before and after
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
@@ -931,7 +933,7 @@ One command per stage, each on its production config:
 | 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.19 |
 | 4 | `make guardrails NAME=…` | the rules for instructions and the personal data masks on saved texts | no API calls |
 | 4 | `BENCH_KEY=… make bench NAME=…` | cost and latency through the running API and worker | about $0.15–0.25 |
-| all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls |
+| all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls; the first run downloads the embedding model (about 1.1 GB) |
 
 Run the extraction for one config and score all runs:
 

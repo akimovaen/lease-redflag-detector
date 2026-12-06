@@ -332,7 +332,8 @@ def test_stats_sum_the_metrics_of_the_api_and_its_workers():
     assert q["answered"] - q0["answered"] == 2  # the API's; the worker's are checks
     assert q["not_answered_in_full"] - q0["not_answered_in_full"] == 1
     assert got["checks"]["by_outcome"] == {"complete": 3, "failed": 1}
-    assert got["cost_usd"] >= 0.04  # the worker's dollars too
+    # the worker's dollars added once; the API's events here cost nothing
+    assert got["cost_usd"] - before["cost_usd"] == pytest.approx(0.04, abs=1e-4)
     assert set(got) == {
         "counted_since",
         "questions",
