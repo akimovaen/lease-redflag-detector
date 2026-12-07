@@ -128,6 +128,13 @@ function el(tag, text, cls) {
   return node;
 }
 
+// A final answer with its **bold** parts in bold: built of text nodes and <strong>,
+// still never parsed as HTML. The streamed text stays plain until it is final.
+function shown(target, text) {
+  const parts = text.split(/\*\*(.+?)\*\*/s);
+  target.replaceChildren(...parts.map((part, i) => (i % 2 ? el("strong", part) : part)));
+}
+
 function headers() {
   return { "X-API-Key": $("key").value.trim(), "Content-Type": "application/json" };
 }
@@ -200,7 +207,7 @@ async function ask() {
         } else if (kind === "pending") {
           refresh();
         } else if (kind === "done") {
-          $("answer").textContent = payload.answer;  // the answer as checked, final
+          shown($("answer"), payload.answer);  // the answer as checked, final
           meta($("ask-meta"), payload);
           if (payload.pending && payload.pending.length) refresh();
         } else if (kind === "error") {
@@ -257,7 +264,7 @@ async function check() {
     const took = Math.round((Date.now() - began) / 1000);
     if (job.status === "complete" && job.result) {
       $("job").textContent = `Job ${job.id}: complete in about ${took} s`;
-      $("check-answer").textContent = job.result.answer;
+      shown($("check-answer"), job.result.answer);
       meta($("check-meta"), job.result);
       if (job.result.pending && job.result.pending.length) refresh();
     } else {
