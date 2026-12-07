@@ -81,6 +81,7 @@
         <div class="row">
           <button id="ask">Ask</button>
           <button id="stop" class="plain" disabled>Stop</button>
+          <button id="ask-clear" class="plain">Clear</button>
         </div>
         <div id="tools" class="tools"></div>
         <div id="answer" class="answer"></div>
@@ -94,7 +95,10 @@
         <div class="row">
           <label style="margin:0"><input id="submit" type="checkbox"> also submit for the committee's review (waits for your yes)</label>
         </div>
-        <div class="row"><button id="check">Check</button></div>
+        <div class="row">
+          <button id="check">Check</button>
+          <button id="check-clear" class="plain">Clear</button>
+        </div>
         <div id="job" class="status"></div>
         <div id="check-answer" class="answer"></div>
         <div id="check-meta" class="meta"></div>
@@ -166,7 +170,7 @@ async function ask() {
   const question = $("question").value.trim();
   if (!question) return;
   $("answer").textContent = ""; $("tools").replaceChildren(); $("ask-meta").replaceChildren();
-  $("ask").disabled = true; $("stop").disabled = false;
+  $("ask").disabled = $("ask-clear").disabled = true; $("stop").disabled = false;
   controller = new AbortController();
   let step = null;
   try {
@@ -219,7 +223,8 @@ async function ask() {
     if (e.name !== "AbortError") $("answer").append(el("div", String(e), "error"));
     else $("answer").append(el("div", "Stopped.", "status"));
   } finally {
-    $("ask").disabled = false; $("stop").disabled = true; controller = null;
+    $("ask").disabled = $("ask-clear").disabled = false; $("stop").disabled = true;
+    controller = null;
   }
 }
 
@@ -231,7 +236,7 @@ const CHECK_WAIT_S = 600;  // as the benchmark: a job's own limit is 300 s
 async function check() {
   const lease_id = $("lease").value.trim();
   $("check-answer").textContent = ""; $("check-meta").replaceChildren();
-  $("check").disabled = true;
+  $("check").disabled = $("check-clear").disabled = true;
   try {
     const response = await fetch("/checks", {
       method: "POST", headers: headers(),
@@ -273,8 +278,16 @@ async function check() {
   } catch (e) {
     $("job").replaceChildren(el("span", String(e), "error"));
   } finally {
-    $("check").disabled = false;
+    $("check").disabled = $("check-clear").disabled = false;
   }
+}
+
+// Clear empties a request and its answer; it waits while the request runs, which
+// would write the answer back
+function clear(input, ...outputs) {
+  $(input).value = "";
+  for (const id of outputs) $(id).replaceChildren();
+  $(input).focus();
 }
 
 // The actions that wait for the lawyer's yes
@@ -363,6 +376,8 @@ async function stats() {
 $("ask").onclick = ask;
 $("stop").onclick = () => controller && controller.abort();
 $("check").onclick = check;
+$("ask-clear").onclick = () => clear("question", "tools", "answer", "ask-meta");
+$("check-clear").onclick = () => clear("lease", "job", "check-answer", "check-meta");
 $("refresh").onclick = refresh;
 $("key").onchange = refresh;
 stats();
