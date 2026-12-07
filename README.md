@@ -811,6 +811,8 @@ ollama serve    # the local model, on this machine, only if it should answer whe
                 #   Claude is down (FALLBACK_MODEL=qwen3:8b; empty turns it off)
 curl -s localhost:8000/metrics   # what Prometheus would read
 curl -s localhost:8000/stats     # a few sums of it, for the demo page
+curl -s localhost:8000/alerts    # the alerts Prometheus holds (PROMETHEUS_URL), for
+                                 #   the demo page too
 open http://127.0.0.1:8000/demo  # the demo page: a key of API_KEYS typed in, then
                                  #   ask, check a lease, answer Yes or No
 ```
@@ -818,7 +820,9 @@ open http://127.0.0.1:8000/demo  # the demo page: a key of API_KEYS typed in, th
 The demo page is one HTML file (`api/demo.html`) with nothing loaded from elsewhere:
 the key stays in the page's memory, the model's text is shown as text, never as
 HTML, and a Content-Security-Policy lets it talk to this server alone. A check that no
-worker takes for 30 s says so.
+worker takes for 30 s says so. Its Alerts block shows what a Prometheus that scrapes
+`/metrics` holds pending or firing: the API asks it (`PROMETHEUS_URL`; empty: none),
+since the page may talk to no other server.
 
 Ollama runs on the host, not in a container: on a Mac a container has no GPU, so the
 model would run on the CPU alone (not measured here). Compose reaches it at

@@ -59,6 +59,11 @@
   dt { color: var(--muted); }
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .quiet { color: var(--ok); }
+  .alert { border-left: 4px solid var(--warn); }
+  .alert.firing { border-left-color: var(--bad); }
+  .alert .name { font-weight: 600; }
+  .alert.firing .state { color: var(--bad); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -110,6 +115,12 @@
         <h2>Waiting for your yes</h2>
         <div class="row"><button id="refresh" class="plain">Refresh</button></div>
         <div id="pending"><p class="status">Nothing yet.</p></div>
+      </section>
+
+      <section>
+        <h2>Alerts</h2>
+        <div id="alerts"><p class="status">…</p></div>
+        <p class="hint">From GET /alerts, every 5 s: what Prometheus holds now.</p>
       </section>
 
       <section>
@@ -373,6 +384,46 @@ async function stats() {
   } catch (e) { /* the API is restarting: the next read */ }
 }
 
+// The alerts, from /alerts (Prometheus, through the API)
+
+// Not read now is unknown: never the last answer left on screen, which may be "No alerts"
+async function alertsHeld() {
+  let out;
+  try {
+    const response = await fetch("/alerts");
+    if (!response.ok) throw new Error(await failure(response));
+    out = await response.json();
+  } catch (e) {
+    $("alerts").replaceChildren(el("p", `Alerts unavailable: ${e.message || e}`, "status"));
+    return;
+  }
+  if (out.prometheus !== "ok") {
+    $("alerts").replaceChildren(el("p", `Prometheus ${out.prometheus}.`, "status"));
+  } else if (!out.alerts.length) {
+    $("alerts").replaceChildren(el("p", "No alerts.", "quiet"));
+  } else {
+    $("alerts").replaceChildren(...out.alerts.map(alertCard));
+  }
+}
+
+// Prometheus gives nanoseconds, which not every browser parses: milliseconds are kept
+function clock(since) {
+  const time = new Date(since.replace(/(\.\d{3})\d+/, "$1"));
+  return isNaN(time) ? since : time.toLocaleTimeString();
+}
+
+function alertCard(alert) {
+  const box = el("div", undefined, alert.state === "firing" ? "card alert firing" : "card alert");
+  const head = el("div");
+  head.append(el("span", alert.name, "name"), " · ", el("span", alert.state.toUpperCase(), "state"));
+  box.append(head);
+  if (alert.summary) box.append(el("div", alert.summary, "status"));
+  if (alert.description) box.append(el("div", alert.description, "status"));
+  else if (alert.value !== null) box.append(el("div", `value ${alert.value}`, "status"));
+  if (alert.since) box.append(el("div", `since ${clock(alert.since)}`, "status"));
+  return box;
+}
+
 $("ask").onclick = ask;
 $("stop").onclick = () => controller && controller.abort();
 $("check").onclick = check;
@@ -381,7 +432,8 @@ $("check-clear").onclick = () => clear("lease", "job", "check-answer", "check-me
 $("refresh").onclick = refresh;
 $("key").onchange = refresh;
 stats();
-setInterval(stats, 5000);
+alertsHeld();
+setInterval(() => { stats(); alertsHeld(); }, 5000);
 </script>
 </body>
 </html>
