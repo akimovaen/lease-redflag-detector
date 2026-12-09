@@ -27,6 +27,11 @@ calls the breaker sent straight to the local model after three failures in a row
 (`agent/fallback.py`). The calls of the API's questions and of the workers' checks
 count together.
 
+**Who receives it.** Whoever runs the service, not the lawyers: in a real deployment
+Alertmanager sends it by e-mail or Slack to the person on duty for the service, with
+this runbook linked. Here that is the author; no Alertmanager runs in this project,
+so nobody is paged yet (the REPORT's next steps).
+
 **What the lawyers see.** Questions (`/ask`, `/ask/stream`) are answered by the local
 model: `degraded: true`, a first sentence that says so, weaker answers. A full check
 (`/checks`) fails with "The model is unavailable; start the check again later." Nothing

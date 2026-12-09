@@ -102,27 +102,34 @@ API, with a queue, limits, guardrails and monitoring.
 ```mermaid
 flowchart LR
     lawyer(["Lawyer: curl, a page"])
-    subgraph api["API process, FastAPI"]
+    subgraph gateway["Gateway: the API process, FastAPI"]
         mw["Middleware: trace id, JSON log line, HTTP metrics"]
         guard_in["Guardrails on the question: personal data masked, orders to the model refused"]
-        limits["Limits per key, cache of answers"]
-        loop["Agent loop"]
+        limits["Keys, limits per key, cache of answers"]
         guard_out["Checks of the answer and its stream: images, leases, personal data"]
         metrics_ep["GET /metrics"]
     end
-    subgraph models["Models"]
+    subgraph reasoning["Reasoning"]
+        loop["Agent loop: steps, budget, time"]
         claude["Claude Haiku, Anthropic API"]
-        ollama["qwen3:8b in Ollama on the host, when Claude is down"]
+        stages["extract_red_flags, draft_redline: models of stages 1 and 2"]
     end
-    subgraph tools["Tools"]
+    subgraph failover["Failover"]
+        breaker["FallbackModel: breaker after 3 failures"]
+        ollama["qwen3:8b in Ollama on the host, read-only tools"]
+    end
+    subgraph retrieval["Retrieval"]
         search["search_corpus: e5 and a reranker, local"]
         registry["Lease registry: own MCP server, access by user"]
-        stages["extract_red_flags, draft_redline: models of stages 1 and 2"]
-        stores["Notes, approval queue, actions waiting: SQLite"]
     end
-    redis[("Redis: limits, cache, arq queue, workers' metrics")]
-    worker["Worker, arq: full checks, cleaning of traces"]
-    traces[("Traces, data/agent/traces")]
+    subgraph memory["Memory and state"]
+        stores["Notes, approval queue, actions waiting: SQLite"]
+        traces[("Traces, data/agent/traces")]
+    end
+    subgraph background["Background checks"]
+        redis[("Redis: limits, cache, arq queue, workers' metrics")]
+        worker["Worker, arq: full checks, cleaning of traces"]
+    end
     prom["Prometheus, yours: monitoring/alerts.yml"]
 
     lawyer -->|"/ask, /ask/stream, /checks"| mw
@@ -131,14 +138,15 @@ flowchart LR
     limits -->|"a question"| loop
     limits -->|"a check, queued"| redis
     limits <--> redis
-    loop -->|"FallbackModel"| claude
-    loop -.->|"429, 5xx, timeout, connection"| ollama
+    loop --> breaker -->|"first"| claude
+    breaker -.->|"429, 5xx, timeout, connection"| ollama
     loop --> search & registry & stages & stores
     stages --> claude
+    stages --> search
     loop --> guard_out --> lawyer
     loop --> traces
     redis --> worker
-    worker -->|"the same agent and tools, Claude only"| claude
+    worker -->|"the same agent and tools; Claude only, no failover"| loop
     worker --> traces
     worker -->|"snapshot of metrics"| redis
     prom -->|"scrape"| metrics_ep
@@ -147,8 +155,9 @@ flowchart LR
 
 A question goes through the API alone; a full check (`/checks`) names only a lease, so
 it passes the limits but not the guardrails of a question, and is queued in Redis and
-run by a worker, with the same agent and tools but Claude only. Everything the
-lawyer reads, the stream too, passes the checks of the answer. Prometheus is not part
+run by a worker, with the same agent and tools but Claude only. Every answer the
+lawyer reads, the stream too, passes the checks of the answer; the confirmation of an
+action does not yet (`docs/improvements.md`). Prometheus is not part
 of the project: it reads `/metrics`, where the API adds the workers' snapshots to its
 own.
 
@@ -678,7 +687,10 @@ is spent.
 a Redis queue ([arq](https://arq-docs.helpmanual.io/)) and a separate worker runs it.
 The API asks the registry first, without a model, so a lease the user may not read is
 refused (404) before anything is spent; the question to the agent is made from the
-lease id alone.
+lease id alone. Not FastAPI's `BackgroundTasks`: those run inside the API process and
+are lost when it restarts or is deployed, with the check paid for half done; a job
+in Redis outlives the API, is tried again by another worker if one dies, and lets
+the checks run on more workers than the API has processes.
 
 | What restarts | What happens |
 |---|---|
@@ -822,6 +834,7 @@ as a label):
 | `tool_calls_total`, `tool_seconds`, `stage_seconds` | tools by outcome; extraction, the redline's search and its model |
 | `guardrail_events_total`, `pii_masked_total` | blocked, noted, warned, image_removed, lease_removed, unchecked; masks by kind |
 | `answers_total`, `degraded_answers_total`, `fallbacks_total` | answers by stop reason and cache; the local model's |
+| `answers_without_source_total`, `redlines_total` | "I don't know": final answers that searched (corpus, registry, notes), found nothing and read no lease; redlines settled, referred to the lawyer or not covered by the sources |
 | `cost_usd_total` | dollars by model |
 | `refused_total`, `internal_errors_total` | limits (minute, budget, redis); requests that broke, a stream included |
 | `check_queue_depth`, `check_jobs_total`, `budget_spent_usd_today`, `traces_bytes`, `traces_deleted_total` | saturation: the queue, the checks by outcome, the day's dollars, the disk |
@@ -829,10 +842,20 @@ as a label):
 The worker serves no HTTP: it puts a snapshot in Redis after every check and every 30
 seconds, and `/metrics` adds the live ones, labelled `process="worker"`.
 
+The share of "I don't know" is `answers_without_source_total` over the final
+`answers_total`, and for checks the referred and not covered redlines over all. It is
+a lower bound: an answer that says it found nothing after a search returned fragments
+beside the point is not counted. On the 397 traces kept on this Mac it counted 20 of
+388 final answers, all of them answers that say so, and missed 22 more
+([results/api/2026-12-09_dont-know-metric](results/api/2026-12-09_dont-know-metric/README.md)).
+The demo page shows both.
+
 **The alert** `ClaudeErrorsHigh` (`monitoring/alerts.yml`) fires when more than a fifth
 of the calls of Claude fail, over two minutes and held for five, out of at least five
 calls; `monitoring/alerts_test.yml` fires it on made-up histories (promtool, in CI),
-and [monitoring/README.md](monitoring/README.md) is its runbook.
+and [monitoring/README.md](monitoring/README.md) is its runbook. It goes to whoever
+runs the service, not to the lawyers: through Alertmanager, by e-mail or Slack, to the
+person on duty (here the author; no Alertmanager runs yet, so nobody is paged).
 
 **When Claude is down** (`agent/fallback.py`): a call Claude fails after the SDK's own
 repeats (429, 5xx, its time limit, a broken connection) goes to qwen3:8b through
@@ -862,7 +885,10 @@ question it times the first text the stream shows and the whole answer; for a ch
 from `POST /checks` to the job's end. The trace of every request gives the seconds by
 stage and the tokens. Cost comes from the tokens and the prices of
 `extraction/metrics.py`, checked on 2026-12-05, those of the prompt cache too: a write
-1.25 times the input, a read a tenth. A failed or degraded request is counted apart,
+1.25 times the input, a read a tenth. Only Claude is paid for: the embedding model
+(e5) and the reranker run locally, at $0, and the LLM judges of stage 2 do not run in
+the service at all (only by hand on the eval set). The reranking has no stage of its
+own in the trace: it is inside `redline_search`, with the search it orders. A failed or degraded request is counted apart,
 and p95 and p99 need 20 requests: with nine checks a run, the slowest one is shown
 instead.
 

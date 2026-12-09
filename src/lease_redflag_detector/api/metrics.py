@@ -20,6 +20,7 @@ the call: `model_calls_total` counts how each call ended, not those repeats.
 """
 
 import asyncio
+import json
 import os
 import socket
 
@@ -114,6 +115,21 @@ ANSWERS = Counter(
     ["stop_reason", "cached"],
     registry=REGISTRY,
 )
+NO_SOURCE_ANSWERS = Counter(
+    "answers_without_source_total",
+    "Final answers that searched (the corpus, the registry, the notes), found nothing "
+    "and read no lease: what the agent says then has no source, the system's \"I "
+    "don't know\". Answers that did not search are not counted, nor one that says it "
+    "does not know after a search found fragments beside the point: a lower bound.",
+    registry=REGISTRY,
+)
+REDLINES = Counter(
+    "redlines_total",
+    "Redlines by outcome: settled by the sources, referred (a point the sources do not "
+    "settle, for the lawyer's decision) or not_covered (no answer in the sources).",
+    ["outcome"],
+    registry=REGISTRY,
+)
 COST = Counter(
     "cost_usd_total",
     "Dollars spent on models, by model (late: a tool's cost after it was given up).",
@@ -174,6 +190,16 @@ BUDGET_SPENT = Gauge(
     registry=REGISTRY,
 )
 
+# The searches whose empty result is a request's "nothing found", by the field of
+# their result that holds what they found; and the tools that, when they work, read a
+# lease or the corpus, so that the answer has a source whatever the searches found.
+SEARCHES = {
+    "search_corpus": "fragments",
+    "find_leases": "leases",
+    "recall_notes": "notes",
+}
+READS = {"get_lease", "read_lease_section", "extract_red_flags", "draft_redline"}
+
 # Measured by the API alone: a worker's own copies of them stay at zero, and are left
 # out of its snapshot.
 API_ONLY = {
@@ -225,6 +251,8 @@ class TraceMetrics:
 
     def __init__(self):
         self.model = "unknown"
+        self.searches = 0  # of the corpus, the registry or the notes, in this trace
+        self.found = 0  # sources: searches that found something, documents read
 
     def observe(self, event: dict) -> None:
         kind = event["kind"]
@@ -244,6 +272,8 @@ class TraceMetrics:
         elif kind == "tool":
             TOOL_CALLS.labels(event["name"], event["error_kind"] or "ok").inc()
             TOOL_SECONDS.labels(event["name"]).observe(event["latency_s"])
+            if not event["error_kind"]:
+                self.result(event["name"], event.get("content", ""))
         elif kind == "tool_model":
             self.stage(event)
         elif kind == "tool_after_stop":
@@ -265,6 +295,8 @@ class TraceMetrics:
             ANSWERS.labels(event["reason"], "no").inc()
             if event.get("degraded"):
                 DEGRADED_ANSWERS.inc()
+            if event["reason"] == "final" and self.searches and not self.found:
+                NO_SOURCE_ANSWERS.inc()
         elif kind == "cache_hit":
             ANSWERS.labels("final", "yes").inc()  # only final answers are cached
 
@@ -275,6 +307,28 @@ class TraceMetrics:
         MODEL_CALLS.labels(provider(model), model, outcome).inc()
         if seconds is not None:
             MODEL_SECONDS.labels(provider(model)).observe(seconds)
+
+    def result(self, tool: str, content: str) -> None:
+        """What a tool that worked gave: what a search found, a document read, the
+        outcome of a redline. A search result that is not the tool's JSON (a warning
+        put before an injected document) counts as found: it holds text."""
+        try:
+            data = json.loads(content)
+        except (ValueError, TypeError):
+            data = None
+        if tool in SEARCHES:
+            self.searches += 1
+            if not isinstance(data, dict) or data.get(SEARCHES[tool]):
+                self.found += 1
+        if tool in READS:
+            self.found += 1
+        if tool == "draft_redline" and isinstance(data, dict):
+            if data.get("verdict") == "not_covered":
+                REDLINES.labels("not_covered").inc()
+            elif data.get("needs_decision"):
+                REDLINES.labels("referred").inc()
+            else:
+                REDLINES.labels("settled").inc()
 
     @staticmethod
     def stage(event: dict) -> None:
@@ -385,6 +439,7 @@ def stats(text: str) -> dict:
             "answered": int(answered),
             "from_cache": int(total("answers_total", process="api", cached="yes")),
             "not_answered_in_full": int(answered - final),
+            "without_source": int(total("answers_without_source_total", process="api")),
             "degraded": int(total("degraded_answers_total", process="api")),
             "blocked": int(
                 total("guardrail_events_total", where="question", action="blocked")
@@ -400,6 +455,8 @@ def stats(text: str) -> dict:
                 n for k, n in model_calls.items() if k not in ("ok", "skipped")
             ),
         },
+        # by every process: a question may ask for a check too
+        "redlines": by("redlines_total", "outcome"),
         "refused": by("refused_total", "reason"),
         "cost_usd": round(total("cost_usd_total"), 4),
         "spent_today_usd": round(total("budget_spent_usd_today"), 4),

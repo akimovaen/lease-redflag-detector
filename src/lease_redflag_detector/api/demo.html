@@ -365,10 +365,15 @@ const LABELS = [
   ["Questions answered", (s) => s.questions.answered],
   ["… from the cache", (s) => s.questions.from_cache],
   ["… not answered in full", (s) => s.questions.not_answered_in_full],
+  ["… with no source found", (s) => s.questions.without_source],
   ["… by the local model", (s) => s.questions.degraded],
   ["… refused (instructions)", (s) => s.questions.blocked],
   ["Checks waiting", (s) => s.checks.waiting],
   ["Checks done", (s) => Object.entries(s.checks.by_outcome).map(([k, v]) => `${k} ${v}`).join(", ") || 0],
+  ["Redlines settled / to the lawyer / no answer", (s) => {
+    const r = s.redlines;
+    return `${r.settled || 0} / ${r.referred || 0} / ${r.not_covered || 0}`;
+  }],
   ["Model calls ok / failed", (s) => `${s.model_calls.ok} / ${s.model_calls.failed}`],
   ["Refused by the limits", (s) => Object.values(s.refused).reduce((a, b) => a + b, 0)],
   ["Spent, $", (s) => s.cost_usd.toFixed(4)],
