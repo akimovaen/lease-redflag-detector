@@ -73,6 +73,62 @@ Statuses: **idea** · **deferred** · **rejected** · **done**.
 - **A model to find instructions in texts.** *idea, from step 3 of PR 2 (guardrails).* `guardrails/injection.py` finds instructions to the model by rules of their kinds, in Ukrainian, Russian and English. A paraphrase that uses none of their words passes, and so do a word split by spaces and Latin look-alike letters inside a Cyrillic word: on the eval of step 5 the rules caught 1 of 20 attacks (`results/guardrails/2026-12-05_detector-eval`). A small model as a classifier (Haiku, or a local one) would catch paraphrases. It costs a call for every question and every tool result, and adds latency to every step; it would need its own calibration on the same eval, and a cache of the verdicts for the documents of the corpus, which do not change.
 - **Names of people in live text are not masked.** *idea, from step 1 of PR 2 (guardrails).* `guardrails/pii.py` masks phones, tax numbers, e-mails, IBANs and passports in what a user types; a surname the lawyer writes into a question or a note ("орендар Петренко") reaches the model, the trace and the cache as it is. The corpus was pseudonymized by a local table of the surnames found in its leases, which knows no other names, and a rule cannot tell a surname from the name of a company or a street. To try: a named-entity model for Ukrainian, checked first on the agent's questions and the names of the corpus's companies for false masks, since a masked company name breaks the search of the registry.
 
+## From the code review of 2026-12-09
+
+A review of the whole code after the pitch. Three findings were fixed at once
+(branch `review-fixes`); the rest are kept here. Where a point was not checked again
+here, it says "the review found".
+
+- **Real contact details in a test.** *done.* A test of the pseudonymization and two
+  comments of `rag/clean.py` held three phone numbers, an IBAN and the name of an
+  e-mail from real Prozorro leases: written there when the corpus was built
+  (`3a0a396`), and two more numbers by `34c2303`, which took them out of the corpus.
+  Now made up. The history of the repository
+  keeps them; it is not rewritten, since the commits named in `results/` and the
+  REPORT would no longer exist.
+- **An empty key let in a request with no key.** *done.* `API_KEYS=":head"` put the
+  key "" in the table, and a request without `X-API-Key` was taken for `head`. Keys
+  under 16 characters, and one key for two users, are now refused at start
+  (`BadKey`), a request with no key is refused before the table is read, and the
+  message no longer repeats a key made from the template's.
+- **The lawyer said yes to a request she did not see whole.** *done.* The confirmation
+  cut each clause at 90 characters and left out the proposed wording; it now shows
+  both in full. *idea, what is left:* the confirmation passes none of the checks of
+  the answer (personal data, images, leases the user may not read), and the proposed
+  wording in it is the model's text, now whole. The page shows it as text, and the
+  redlines come from the pseudonymized corpus; the same checks as for the answer
+  would close it.
+- **The rules for instructions miss invisible characters.** *idea:* see "Rules for
+  instructions, frozen until the eval" above; a change is a post-hoc decision.
+- **Shared code in the modules of stage 1.** *idea.* The prices and `cost_usd`
+  (`extraction/metrics.py`) and `RunConfig` and `load_prompt` (`extraction/extractor.py`)
+  are imported by 12 modules of the later stages; a `core/` module would hold them.
+  `ROOT = Path(__file__).parents[3]` is repeated in 19 modules.
+- **`api/app.py` is large and the worker imports it.** *idea.* 1,084 lines; the
+  worker builds a FastAPI application it does not serve. The settings, the services
+  and the routes could be modules of their own.
+- **Built again for every request.** *idea, the review found:* the configs and prompts
+  are read and two synchronous Anthropic clients made for each request. Made once at
+  start, as the async client already is, they would save time per request.
+- **Tests repeat their fakes.** *idea.* No `conftest.py`: fake models are written in
+  five test files; the eval logic lives in `scripts/`, which the tests add to
+  `sys.path`. The three SQLite stores repeat the same connection code.
+- **Open endpoints.** *idea.* `/metrics`, `/stats` and `/docs` answer without a key;
+  on a server behind a proxy they would need one, or a network of their own.
+- **Redis and the queue.** *idea.* Redis has no password (compose keeps it inside its
+  network), and arq unpickles the jobs it reads: whoever can write to Redis could run
+  code in the worker. A password, and JSON for the jobs.
+- **Pins.** *idea.* The Hugging Face models are not pinned to a revision; the GitHub
+  Actions are pinned by tag, not by commit, and the workflows set no `permissions:`.
+- **A check sent twice runs twice.** *idea.* `POST /checks` makes a new job for every
+  request, so a client that retries pays twice. An `Idempotency-Key` header, kept in
+  Redis with the job's id, would return the first job.
+- **Data.** *idea.* The SQLite stores have no backup and no write-ahead log, their
+  schema changes by hand, and the notes are never deleted.
+- **Readiness and accounts.** *idea.* `/health` says ok whenever the process runs; a
+  `/ready` would check Redis and the models. Keys could be kept hashed and rotated.
+  The load test ran on a Mac, not in the container (Scaling, in the README).
+
 ## Agent (stage 3)
 
 - **Tool calls of one step run one after another.** *idea.* The model asks for several redlines at once, and the loop runs them in turn (about 25 s each), so a lease with five or six red flags nears the request time limit and the last redlines are skipped as "time limit". Calls of tools without side effects could run in parallel. *Done in step 4 of PR 4 of stage 4 (`agent-haiku-v6`): up to four calls of a step without a side effect run at once; a step with an action stays in turn.*

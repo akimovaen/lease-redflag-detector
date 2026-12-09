@@ -37,7 +37,7 @@ from lease_redflag_detector.agent.toolset import (
 )
 from lease_redflag_detector.agent.users import get_user
 from lease_redflag_detector.api.app import (
-    ExampleKey,
+    BadKey,
     Settings,
     create_app,
     get_services,
@@ -205,6 +205,18 @@ def test_a_request_needs_a_known_key(tmp_path):
     assert api.post("/ask", json={"question": "?"}).status_code == 401
     wrong = {"X-API-Key": "nope"}
     assert api.post("/ask", json={"question": "?"}, headers=wrong).status_code == 401
+
+
+def test_no_key_is_refused_even_if_the_table_holds_an_empty_one(tmp_path):
+    # Settings made in code skip the checks of from_env: the empty key stays out still.
+    app = app_for(FakeServices(tmp_path, final()))
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        api_keys={**KEYS, "": "head"}
+    )
+    api = OPEN.enter_context(TestClient(app, raise_server_exceptions=False))
+    assert api.post("/ask", json={"question": "?"}).status_code == 401
+    empty = {"X-API-Key": ""}
+    assert api.post("/ask", json={"question": "?"}, headers=empty).status_code == 401
 
 
 def test_a_bad_request_gets_422_not_500(tmp_path):
@@ -949,16 +961,39 @@ def test_the_server_listens_on_this_machine_unless_told(monkeypatch):
     assert host() == "0.0.0.0"
 
 
-def test_the_keys_of_the_template_are_refused(monkeypatch):
-    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer,change-me-head:head")
-    with pytest.raises(ExampleKey, match="change-me-head"):
+OWN_KEY = "my-own-key-of-the-lawyer"
+
+
+def test_the_keys_of_the_template_are_refused_without_being_shown(monkeypatch):
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer,change-me-head-secret:head")
+    with pytest.raises(BadKey, match="the key of head is the template's") as e:
         Settings.from_env()
-    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer")
-    assert Settings.from_env().api_keys == {"my-own-key": "lawyer"}
+    assert "secret" not in str(e.value)  # a key made from the template's is not shown
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer")
+    assert Settings.from_env().api_keys == {OWN_KEY: "lawyer"}
+
+
+@pytest.mark.parametrize(
+    "pair, length", [(":head", 0), ("key:head", 3), ("fifteen-chars-x:head", 15)]
+)
+def test_an_empty_or_short_key_is_refused(monkeypatch, pair, length):
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer,{pair}")
+    with pytest.raises(BadKey, match=f"the key of head has {length} characters"):
+        Settings.from_env()
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer,sixteen-chars-xx:head")
+    assert Settings.from_env().api_keys["sixteen-chars-xx"] == "head"
+
+
+def test_one_key_for_two_users_is_refused(monkeypatch):
+    # the later user would take over the key of the first in silence
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer,{OWN_KEY}:head")
+    with pytest.raises(BadKey, match="the key of head is also the key of lawyer") as e:
+        Settings.from_env()
+    assert OWN_KEY not in str(e.value)
 
 
 def test_the_agents_config_may_be_an_earlier_one(monkeypatch):
-    monkeypatch.setenv("API_KEYS", "my-own-key:lawyer")
+    monkeypatch.setenv("API_KEYS", f"{OWN_KEY}:lawyer")
     monkeypatch.delenv("AGENT_CONFIG", raising=False)
     assert Settings.from_env().config.name == "agent-haiku-v6.toml"
     monkeypatch.setenv("AGENT_CONFIG", "configs/agent-haiku-v4.toml")

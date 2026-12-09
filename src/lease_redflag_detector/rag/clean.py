@@ -153,7 +153,7 @@ def clean_blocks(
 
 # Pseudonymization
 
-# "+380 99 4001135" puts a space between the 0 and the operator code.
+# "+380 99 1112233" puts a space between the 0 and the operator code.
 PHONE = re.compile(
     r"(?<!\d)(\+?38)?[\s(]*0[\s(]*\d{2}[)\s-]*\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
 )
@@ -161,7 +161,7 @@ PHONE = re.compile(
 LABELED_PHONE = re.compile(
     r"(?i)\b((?:тел|tel|ten|моб)\.?\s*:?\s*)\+?[\d()][\d\s()-]{8,}\d"
 )
-# A mobile number with a digit too many, as OCR sometimes reads it: "09111444787".
+# A mobile number with a digit too many, as OCR sometimes reads it: "09912345678".
 LONG_PHONE = re.compile(r"(?<!\d)(?:\+?38)?0\d{10}(?!\d)")
 # OCR may put a space around "@".
 EMAIL = re.compile(r"[\w.+-]+\s?@\s?[\w-]+\.[\w.-]+")

@@ -83,26 +83,26 @@ def test_clean_drops_nothing_from_born_digital_text():
 
 
 def test_pseudonymize_in_one_pass_and_in_capitals():
-    pseudonyms = {"Іванц": "Кравц", "Кравц": "Шевц"}
-    text = pseudonymize("директора Іванця А.В. / ІВАНЕЦЬ", pseudonyms)
+    pseudonyms = {"Зайц": "Бобр", "Бобр": "Вовк"}
+    text = pseudonymize("директора Зайця А.В. / ЗАЄЦЬ", pseudonyms)
     # The replacement is not replaced again by the second entry.
-    assert text == "директора Кравця А.В. / ІВАНЕЦЬ"
-    assert pseudonymize("ІВАНЦЯ", pseudonyms) == "КРАВЦЯ"
+    assert text == "директора Бобря А.В. / ЗАЄЦЬ"
+    assert pseudonymize("ЗАЙЦЯ", pseudonyms) == "БОБРЯ"
 
 
 def test_pseudonymize_masks_ocr_garbled_details():
     text = (
-        "IBAN N2UA783057490000002600031165501 в банку; "
-        "Ten.: 09111444787, e-mail: o.pinchuk @example.com"
+        "IBAN N2UA111222333444555666777888999 в банку; "
+        "Ten.: 09912345678, e-mail: o.testova @example.com"
     )
     masked = pseudonymize(text, {})
     assert "N2UA[IBAN] в банку" in masked
-    assert "[phone]" in masked and "09111444787" not in masked
-    assert "[email]" in masked and "pinchuk" not in masked
+    assert "[phone]" in masked and "09912345678" not in masked
+    assert "[email]" in masked and "testova" not in masked
 
 
 def test_pseudonymize_masks_phones_with_a_space_after_the_zero():
-    text = "по телефону за номером +380 99 4001135, +380 50 3867658 уповноважено"
+    text = "по телефону за номером +380 99 1112233, +380 50 4445566 уповноважено"
     masked = pseudonymize(text, {})
     assert masked == "по телефону за номером [phone], [phone] уповноважено"
     # Inventory numbers inside longer digit runs are not phones.

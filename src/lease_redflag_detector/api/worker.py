@@ -51,7 +51,7 @@ from lease_redflag_detector.agent.users import UnknownUser
 from lease_redflag_detector.api import logs, metrics, retention
 from lease_redflag_detector.api.app import (
     CHECK,
-    ExampleKey,
+    BadKey,
     Run,
     Services,
     get_settings,
@@ -190,7 +190,7 @@ def main() -> None:  # pragma: no cover - started by make worker
     logs.setup()
     try:
         settings = get_settings()
-    except (UnknownUser, ExampleKey) as e:
+    except (UnknownUser, BadKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
     except ValidationError as e:  # TRACE_KEEP_DAYS under two days, a bad number
         raise SystemExit(f"Settings: {e}") from None

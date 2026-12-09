@@ -471,10 +471,18 @@ def confirmation(
         decision = (
             " · потребує додаткового аналізу юриста" if item["needs_decision"] else ""
         )
-        quote = item["quote"][:90] + ("…" if len(item["quote"]) > 90 else "")
+        # What the lawyer says yes to goes into the request as it stands: the clause
+        # in full and the wording proposed for it, never cut short.
+        proposed = (
+            f"«{item['proposed_clause']}»"
+            if item["proposed_clause"]
+            else "не запропоновано"
+        )
         return (
             f"   {n}. {item['type']} · {VERDICTS[item['verdict']]} · ризик "
-            f"{RISKS.get(item['risk'], item['risk'])}{decision}\n      «{quote}»"
+            f"{RISKS.get(item['risk'], item['risk'])}{decision}\n"
+            f"      Пункт: «{item['quote']}»\n"
+            f"      Редакція: {proposed}"
         )
 
     lines = [

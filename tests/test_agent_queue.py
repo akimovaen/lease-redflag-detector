@@ -114,6 +114,20 @@ def test_a_confirmed_request_lists_the_contested_points_only(tmp_path):
     assert queue.history("R-0001")[0]["status"] == PENDING
 
 
+def test_the_lawyer_sees_every_clause_and_its_wording_in_full(tmp_path):
+    # a compliant point that needs analysis has no wording proposed
+    run, queue, confirm = submit(
+        tmp_path, drafts_of("concession", ("compliant", True)), True
+    )
+    run(SubmitArgs(lease_id=LEASE))
+    asked = confirm.asked[0]
+    for item in queue.get("R-0001").items:
+        assert f"Пункт: «{item['quote']}»" in asked  # never cut short
+    assert max(len(q) for q in QUOTES[:2]) > 90  # longer than the cut it had
+    assert asked.count("Редакція: «Нова редакція.»") == 1
+    assert asked.count("Редакція: не запропоновано") == 1
+
+
 def test_the_same_request_again_is_not_a_duplicate_and_not_asked_again(tmp_path):
     run, queue, confirm = submit(tmp_path, drafts_of("concession"), True, True)
     first = run(SubmitArgs(lease_id=LEASE))

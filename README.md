@@ -61,7 +61,8 @@ Needs Docker and an Anthropic API key.
 ```sh
 cp .env.example .env
 # in .env: ANTHROPIC_API_KEY=…, and API_KEYS with keys of your own, e.g.
-#   API_KEYS=my-lawyer-key:lawyer,my-head-key:head   ("change-me" keys are refused)
+#   API_KEYS=<key>:lawyer,<another key>:head, each key from `openssl rand -hex 16`
+#   (16 characters at least; "change-me" keys are refused)
 docker compose up --build   # the API, its worker and Redis; the first start
                             #   downloads the search models (about 3 GB, ~8 min)
 # then open http://127.0.0.1:8000/demo in a browser, type a key in, check or ask
