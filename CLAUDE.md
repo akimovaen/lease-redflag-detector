@@ -17,8 +17,8 @@ REFLECTION.md.
 - `make check` checks the saved runs against `evals/thresholds.toml`, no API calls.
 - `make retrieval`, `make redline`, `make evals` call models or cost money: say what a
   run will cost before starting it.
-- Stage 3: `make agent Q="…"` and every question of `make chat` cost about $0.004
-  (budget $0.05 a request), `make agent-evals` about $0.19 for all tasks (`ONLY=`,
+- Stage 3: `make agent Q="…"` and every question of `make chat` cost about $0.001-0.004,
+  a check of a lease about $0.011 (budget $0.05 a request), `make agent-evals` about $0.19 for all tasks (`ONLY=`,
   `REPEAT=`); `make mcp`, `make review`, `make notes`, `make candidates` and
   `make promote` call no model. The user is
   `AS_USER=` for the agent and the server, `BY=` for `make review` and `make notes`

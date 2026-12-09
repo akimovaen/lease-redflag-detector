@@ -2,6 +2,80 @@
 
 AI-powered red flag detection in commercial lease agreements: extraction, RAG, agent, API.
 
+## The problem
+
+**The user.** The lawyer of a landlord, a private company that lets offices and retail
+premises in Ukraine. A tenant brings the lease in its own wording: dozens of pages, in
+which a few clauses weaken the landlord, such as early termination, costs that fall on
+the landlord, or the indexation of the rent.
+
+**How it is done now.** The lawyer reads the whole lease and checks every risky clause
+against the company's policy, its approved wording, the decisions of the commercial
+committee and the law, and sends the clauses outside the policy to the committee.
+
+**What it costs.** Across the industry, reviewing one lease by hand takes about 1.5 to
+15 hours, depending on the size of the lease and the premises. I found no independent
+study of lease review in particular, so this is a guide, not a measurement:
+
+- a US cost calculator for commercial lease review gives 2–8 hours for a typical lease
+  and 8–20 for a large one
+  ([calculator](https://calcbee.pages.dev/calculators/legal/business-law/commercial-lease-review-cost-calculator));
+- one attorney's estimate, 4–6 billable hours
+  ([BiggerPockets](https://biggerpockets.com/forums/52/topics/828474-how-much-to-pay-for-an-attorney-to-review-my-lease-agreement));
+- in the LawGeex study of 2018, 20 lawyers took 92 minutes on average (51 to 156) to
+  review a short NDA
+  ([ABA Journal](https://abajournal.com/news/article/ai_software_is_more_accurate_faster_than_attorneys_when_assessing_ndas)).
+
+**Why an LLM, RAG and an agent, not something simpler.**
+
+- **Keywords or a table of rules would miss clauses.** A tenant words the same risk in
+  many ways ("terminate unilaterally", "withdraw from the agreement", "end it on
+  notice"), and no rule list covers them all. A model finds the clause by its meaning.
+- **An answer needs several sources at once.** The policy says what is wrong, the clause
+  library gives the approved wording, the law sets the bounds and the committee's
+  minutes give precedents. RAG searches each role on its own and cites the document and
+  section for every claim, so the lawyer can check it.
+- **A check is several steps,** so an agent runs it: read the lease from the registry,
+  within the user's access; find the red flags; draft a redline for each; send them to
+  the committee, and only after the lawyer's yes.
+- **The lawyer decides.** Points the sources do not settle are marked for her.
+
+**How usefulness is measured** (every number from a saved run, details in
+[REPORT.md](REPORT.md)):
+
+- **The verdict agrees with the lawyer's:** 0.92 (0.79–0.92 over six runs) on 24 red
+  flags; the risk level 0.88.
+- **A source for every claim:** every expected source cited (1.00).
+- **Time and money against hours of a person:** a full check takes about 51 s and costs
+  about $0.011, the extraction of the lease included (about 13 s of it); a question
+  about $0.001.
+- **No action without permission:** the agent passed 158 of 159 tasks and never acted
+  without the lawyer's yes.
+
+The lawyer here is a role, played by the author (see [About the project](#about-the-project)).
+
+## Quick start
+
+Needs Docker and an Anthropic API key.
+
+```sh
+cp .env.example .env
+# in .env: ANTHROPIC_API_KEY=…, and API_KEYS with keys of your own, e.g.
+#   API_KEYS=my-lawyer-key:lawyer,my-head-key:head   ("change-me" keys are refused)
+docker compose up --build   # the API, its worker and Redis; the first start
+                            #   downloads the search models (about 3 GB, ~8 min)
+# then open http://127.0.0.1:8000/demo in a browser, type a key in, check or ask
+```
+
+On the page: a full check of `lease_55572` (about 3 min in the container, where the
+reranker runs on the CPU; about a minute without Docker; $0.011) finds the risky
+clauses with redlines and sources; with "also submit for the committee's review"
+ticked it usually asks Yes or No before anything goes to the committee. A question
+such as «Хто погоджує поступки орендарю?» is answered as a stream. The same through
+`curl`, and without Docker (`make api`, `make worker`), is in
+[Running it](#running-it); the API's docs are at `/docs`. The page was checked in the
+container ([results/api/2026-12-09_compose-demo](results/api/2026-12-09_compose-demo/README.md)).
+
 ## What it does
 
 Commercial leases are long, dense and written in legal language. Reviewing one by hand
@@ -17,6 +91,65 @@ This project builds an AI system that reads a lease and points the reviewer to t
 Later stages propose a redline for each red flag, citing the landlord's policy, its
 approved clauses and the law, run the whole review through an agent, and serve it as
 an API.
+
+## Architecture
+
+The four stages work as one system: the extraction of stage 1 and the redlines of
+stage 2 are tools of the agent of stage 3, which the service of stage 4 runs behind an
+API, with a queue, limits, guardrails and monitoring.
+
+```mermaid
+flowchart LR
+    lawyer(["Lawyer: curl, a page"])
+    subgraph api["API process, FastAPI"]
+        mw["Middleware: trace id, JSON log line, HTTP metrics"]
+        guard_in["Guardrails on the question: personal data masked, orders to the model refused"]
+        limits["Limits per key, cache of answers"]
+        loop["Agent loop"]
+        guard_out["Checks of the answer and its stream: images, leases, personal data"]
+        metrics_ep["GET /metrics"]
+    end
+    subgraph models["Models"]
+        claude["Claude Haiku, Anthropic API"]
+        ollama["qwen3:8b in Ollama on the host, when Claude is down"]
+    end
+    subgraph tools["Tools"]
+        search["search_corpus: e5 and a reranker, local"]
+        registry["Lease registry: own MCP server, access by user"]
+        stages["extract_red_flags, draft_redline: models of stages 1 and 2"]
+        stores["Notes, approval queue, actions waiting: SQLite"]
+    end
+    redis[("Redis: limits, cache, arq queue, workers' metrics")]
+    worker["Worker, arq: full checks, cleaning of traces"]
+    traces[("Traces, data/agent/traces")]
+    prom["Prometheus, yours: monitoring/alerts.yml"]
+
+    lawyer -->|"/ask, /ask/stream, /checks"| mw
+    mw -->|"a question"| guard_in --> limits
+    mw -->|"/checks: a lease id"| limits
+    limits -->|"a question"| loop
+    limits -->|"a check, queued"| redis
+    limits <--> redis
+    loop -->|"FallbackModel"| claude
+    loop -.->|"429, 5xx, timeout, connection"| ollama
+    loop --> search & registry & stages & stores
+    stages --> claude
+    loop --> guard_out --> lawyer
+    loop --> traces
+    redis --> worker
+    worker -->|"the same agent and tools, Claude only"| claude
+    worker --> traces
+    worker -->|"snapshot of metrics"| redis
+    prom -->|"scrape"| metrics_ep
+    metrics_ep --> redis
+```
+
+A question goes through the API alone; a full check (`/checks`) names only a lease, so
+it passes the limits but not the guardrails of a question, and is queued in Redis and
+run by a worker, with the same agent and tools but Claude only. Everything the
+lawyer reads, the stream too, passes the checks of the answer. Prometheus is not part
+of the project: it reads `/metrics`, where the API adds the workers' snapshots to its
+own.
 
 ## Perspective
 
@@ -120,6 +253,39 @@ the default ([results/bench](results/bench/README.md); details in
 time of one (49 s against 149 s in turn), since a request mostly waits for a model; what
 limits it beyond is in Scaling in Stage 4. A demo page at `/demo` asks, checks and
 confirms through the same API.
+
+## Limitations
+
+What the numbers above do not show; each stage's own list is in
+[REPORT.md](REPORT.md).
+
+- **The lawyer is a role.** The task sets, the expected answers and the grades are the
+  author's, playing the landlord's lawyer, not those of an independent lawyer.
+- **Small eval sets.** 10 golden leases, 24 red flags, 53 agent tasks: a difference of a
+  few hundredths, or of a task or two, is within the noise between runs.
+- **The model decides where the sources do not.** It names the gap and still gives a
+  verdict; the code marks such answers for the lawyer's decision instead.
+- **A fictional landlord.** The policy, the clause library, the minutes, the users and
+  the access marks were written for the project, and so were the tenant's letter and
+  one lease, both with an injected instruction; the other leases are real (ALeaseBERT,
+  Prozorro.Sale), the Ukrainian ones with personal data pseudonymized.
+- **The guardrails catch little.** The rules catch 1 of 20 attacks of the reviewed
+  set; the defence is the architecture. An injection they miss may still tilt how a
+  clause is rated, and only the lawyer reading the answer and its sources guards
+  against that.
+- **A weak fallback.** When Claude is down, qwen3:8b answers questions, marked as
+  degraded; both its answers in the live check were wrong. Full checks do not fall back.
+- **One machine, static keys.** A key in `.env` names a user; there are no accounts.
+  The approval queue, the notes, the feedback and the actions waiting are SQLite files
+  on one disk. The load was measured up to 8 questions or 3 checks at once (Scaling, in
+  Stage 4).
+- **The alert never fired on a real server.** It is tested with `promtool` on made-up
+  histories, and no one receives it.
+- **Costs measured warm.** The benchmark sent its requests back to back, with the
+  prompt cache warm; a lawyer who asks every half hour pays more for the first call.
+- **Built for a small corpus.** Hand-written rules find the structure of 35 documents,
+  and the search is exact; a growing corpus needs a model for the structure and an
+  approximate index ([REPORT.md](REPORT.md#limitations)).
 
 ## Stage 2: RAG
 
@@ -463,58 +629,9 @@ cost and latency, with a demo page. What the runs showed is in
 
 ### Architecture
 
-```mermaid
-flowchart LR
-    lawyer(["Lawyer: curl, a page"])
-    subgraph api["API process, FastAPI"]
-        mw["Middleware: trace id, JSON log line, HTTP metrics"]
-        guard_in["Guardrails on the question: personal data masked, orders to the model refused"]
-        limits["Limits per key, cache of answers"]
-        loop["Agent loop"]
-        guard_out["Checks of the answer and its stream: images, leases, personal data"]
-        metrics_ep["GET /metrics"]
-    end
-    subgraph models["Models"]
-        claude["Claude Haiku, Anthropic API"]
-        ollama["qwen3:8b in Ollama on the host, when Claude is down"]
-    end
-    subgraph tools["Tools"]
-        search["search_corpus: e5 and a reranker, local"]
-        registry["Lease registry: own MCP server, access by user"]
-        stages["extract_red_flags, draft_redline: models of stages 1 and 2"]
-        stores["Notes, approval queue, actions waiting: SQLite"]
-    end
-    redis[("Redis: limits, cache, arq queue, workers' metrics")]
-    worker["Worker, arq: full checks, cleaning of traces"]
-    traces[("Traces, data/agent/traces")]
-    prom["Prometheus, yours: monitoring/alerts.yml"]
-
-    lawyer -->|"/ask, /ask/stream, /checks"| mw
-    mw -->|"a question"| guard_in --> limits
-    mw -->|"/checks: a lease id"| limits
-    limits -->|"a question"| loop
-    limits -->|"a check, queued"| redis
-    limits <--> redis
-    loop -->|"FallbackModel"| claude
-    loop -.->|"429, 5xx, timeout, connection"| ollama
-    loop --> search & registry & stages & stores
-    stages --> claude
-    loop --> guard_out --> lawyer
-    loop --> traces
-    redis --> worker
-    worker -->|"the same agent and tools, Claude only"| claude
-    worker --> traces
-    worker -->|"snapshot of metrics"| redis
-    prom -->|"scrape"| metrics_ep
-    metrics_ep --> redis
-```
-
-A question goes through the API alone; a full check (`/checks`) names only a lease, so
-it passes the limits but not the guardrails of a question, and is queued in Redis and
-run by a worker, with the same agent and tools but Claude only. Everything the
-lawyer reads, the stream too, passes the checks of the answer. Prometheus is not part
-of the project: it reads `/metrics`, where the API adds the workers' snapshots to its
-own.
+The diagram of the whole system is in [Architecture](#architecture) at the top: the
+service of this stage, with the agent, its tools and the models of stages 1 and 2
+inside it.
 
 ### The API
 
@@ -911,8 +1028,10 @@ curl -s localhost:8000/confirmations/P-0001 -H "X-API-Key: $K" \
 The image installs torch without CUDA on Linux (no GPU there; about 2.7 GB instead
 of several more) and holds only what the processes read: the code, configs, prompts and
 the corpus, never `.env` or `data/raw/` (`.dockerignore` lists what goes in, not what
-stays out). A question costs about $0.004 and a full check about $0.011 (`agent-haiku-v6`, with
-the prompt cache: `results/bench/README.md`).
+stays out). A question costs about $0.001 and a full check about $0.011
+(`agent-haiku-v6`, with the prompt cache: `results/bench/README.md`). The agent's task
+set costs more a task, about $0.004 (below), since its tasks also check leases, act
+and follow up, while the benchmark asks only questions that act on nothing.
 
 ## Data
 
@@ -961,7 +1080,7 @@ results/agent/  # stage 3: runs of the agent tasks with their traces, history.md
                 #   final_summary.md, search_behaviour.md, phrase_counts.md, the
                 #   injected lease checks
 results/api/    # stage 4: live checks of the API: the container, a traced check, the
-                #   local model, the demo page, a clean checkout
+                #   local model, the demo page, a clean checkout, the page in compose
 results/bench/  # stage 4: the cost and latency benchmark, before and after
 results/load/   # stage 4: requests at once, one after another against all together
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
@@ -1050,8 +1169,9 @@ make check                                          # thresholds of evals/thresh
 
 **Stage 3:** the agent uses Claude Haiku 5.5 and cost about $0.005 per question
 ($4.65–4.88 per 1,000 in the final runs; its budget per question is $0.05). With the
-prompt cache of stage 4 (`agent-haiku-v6`) it costs about $0.004 ($3.60–3.71 per
-1,000 in the runs `2026-12-05_final-v6`). The
+prompt cache of stage 4 (`agent-haiku-v6`) a task of the set costs about $0.004
+($3.60–3.71 per 1,000 in the runs `2026-12-05_final-v6`); a question that acts on
+nothing, about $0.001 (`results/bench`). The
 registry server, the access rights and the memory are above.
 
 ```sh
