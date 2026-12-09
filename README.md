@@ -116,8 +116,10 @@ half as costly ($2.03 → $1.02 per 1,000) and a full check 16 % cheaper and 23 
 faster (66 → 51 s), by the means of two benchmark runs through the API; the task set
 and a fresh stage 2 run passed their thresholds on the new configs before they became
 the default ([results/bench](results/bench/README.md); details in
-[REPORT.md](REPORT.md#report--stage-4-service)). A demo page at `/demo` asks, checks
-and confirms through the same API.
+[REPORT.md](REPORT.md#report--stage-4-service)). Three checks at once took about the
+time of one (49 s against 149 s in turn), since a request mostly waits for a model; what
+limits it beyond is in Scaling in Stage 4. A demo page at `/demo` asks, checks and
+confirms through the same API.
 
 ## Stage 2: RAG
 
@@ -798,6 +800,73 @@ BENCH_KEY=… make bench NAME=my-change     # about $0.15-0.25; REDIS=… the AP
 make bench-table                          # results/bench/README.md, no model
 ```
 
+### Scaling
+
+**Measured**
+([results/load/2026-12-09_one-worker](results/load/2026-12-09_one-worker/report.md)):
+one API process and one worker on a Mac, the first 8 questions and the 3 full checks
+of the benchmark, one after another, then all at once (the limits per key raised for
+the run):
+
+| | one after another | all at once |
+|---|---|---|
+| 8 questions, the whole batch | 67.9 s | 10.9 s |
+| a question, e2e p50 | 8.0 s | 7.0 s |
+| 3 checks, the whole batch | 149.0 s | 49.3 s |
+| a check, e2e p50 | 48.0 s | 46.3 s |
+
+All 22 requests ended, none failed or fell back to the local model; the run cost
+$0.0856. Eight questions at once took no longer each than one alone, and three checks
+about the time of one, because a request mostly waits for a model: the API is async,
+a worker runs up to 10 checks at once (arq's `max_jobs`), and the one work done on this
+machine's CPU, the search, took about a second per redline. Once it did not: in one
+check of the serial batch each of three searches took 11–13 s, for no reason found,
+which made that batch about 10 s longer; without it the gain is about 2.8 times, not
+3. The batch at once ran second, with the model's prompt cache warm. Where it stops
+was not measured: one run, 8 questions and 3 checks at most.
+
+**What limits it, in the order it would be met** (from the code, not measured):
+
+1. **The limits per key**, on purpose: 4 requests a minute, $0.20 a day, and every
+   request running reserves $0.05 of it, so one key runs at most 4 requests at once.
+   They are settings (`RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`), and each lawyer has
+   a key of her own.
+2. **One worker, 10 checks at once.** Workers on the same Redis share the queue, and
+   the job of a worker that died is taken by another.
+3. **The model provider's limits a minute.** A check of this run read 35,000 input
+   tokens on average, 39,000 more written to or read from the prompt cache, and wrote
+   13,700: the organisation's tokens a minute divided by these give the checks a
+   minute. Past them a question goes to the local model; a check fails.
+4. **The CPU.** e5 and the reranker run in each process. In the container, on the CPU
+   alone, the redlines took three to four times longer than on the Mac
+   ([results/api/2026-12-03_container-latency](results/api/2026-12-03_container-latency/README.md)):
+   on such a host many checks at once would wait for the reranker first.
+5. **One disk.** The approval queue, the notes, the feedback and the actions waiting are
+   SQLite files, the traces are files, and the vector index is Qdrant in local mode:
+   the API and its workers have to share that disk.
+
+**Scaling out, step by step:**
+
+1. More workers on the same machine, with no change: `make worker` again, or
+   `docker compose up --scale worker=3`.
+2. More API processes. The limits, the budget, the cache and the queue are in Redis,
+   so a key's limits hold across them. Each process counts its own metrics, so
+   Prometheus has to read every process, not one behind a load balancer.
+3. Several machines: Postgres for the SQLite stores, the traces sent to a log store,
+   the Qdrant server ([REPORT.md](REPORT.md#exact-search-no-approximate-index)), and a
+   Redis they all reach.
+4. The search on a GPU host or as a service of its own; checks that can wait sent
+   through the Message Batches API at half the price
+   ([docs/improvements.md](docs/improvements.md)).
+
+The cost grows with the requests, not the machines: $1.02 per 1,000 questions and
+$11.00 per 1,000 checks, from the benchmark above.
+
+```sh
+# make api and make worker running, the limits raised as for make bench
+BENCH_KEY=… make load NAME=my-change WORKERS=1   # about $0.09
+```
+
 ### Running it
 
 ```sh
@@ -894,6 +963,7 @@ results/agent/  # stage 3: runs of the agent tasks with their traces, history.md
 results/api/    # stage 4: live checks of the API: the container, a traced check, the
                 #   local model, the demo page, a clean checkout
 results/bench/  # stage 4: the cost and latency benchmark, before and after
+results/load/   # stage 4: requests at once, one after another against all together
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest

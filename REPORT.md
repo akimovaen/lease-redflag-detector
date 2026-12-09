@@ -1242,6 +1242,20 @@ evals of stages 2 and 3 passed on them: the task set ×3 gave 53, 52 and 53 of 5
 0.92, risk 0.88, every source cited. The benchmark's cache was always warm, and the
 tails move between runs (errors 3 and 4).
 
+**Requests at once** ([results/load/2026-12-09_one-worker](results/load/2026-12-09_one-worker/report.md);
+added after the pitch, where scaling was asked about): one API process and one worker,
+the first 8 questions and the 3 checks of the benchmark, one after another, then all
+at once. The 8 questions took 10.9 s together against 67.9 s in turn, a question
+7.0 s at p50 against 8.0 s; the 3 checks 49.3 s against 149.0 s, a check 46.3 s
+against 48.0 s. None failed or was degraded; $0.0856. A request mostly waits for a
+model, so one process serves several at once. In one serial check the three searches
+of its redlines took 11–13 s each instead of about one, unexplained, so the serial
+batch is about 10 s longer than it would be; and the batch at once ran second, with
+the prompt cache warm. The run was made on the code of the script before it was
+committed (the commit it records, 07da933, is the one below it). One run, at small
+numbers: it does not show where the service stops. What would limit it first and how to scale it out
+are in the README (Scaling).
+
 **The demo page** ([results/api/2026-12-05_demo-check](results/api/2026-12-05_demo-check/README.md)):
 a question, two checks and a declined note, clicked through in headless Chrome, $0.0255.
 
@@ -1337,11 +1351,15 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
 - **The container:** the reranker on the CPU doubles a check there; rerank fewer
   candidates, a smaller reranker, or a GPU host.
 - **Someone to receive the alert:** a Prometheus and an Alertmanager on a server.
+- **Where the load stops:** 10 checks and more at once, then two workers, to find
+  which limit is met first.
 - **Guardrails:** a model to find instructions in texts; names of people masked.
 
 ## Limitations
 
-- **One machine.** Every run is on one Mac; the container was measured once.
+- **One machine.** Every run is on one Mac; the container was measured once. The load
+  went up to 8 questions or 3 checks at once, with one worker; past that, and the
+  limits of the model provider, are reasoned from the code, not measured.
 - **No Prometheus.** The alert is tested on made-up histories, never fired by a real
   server; `/metrics` was read by hand.
 - **Static keys.** A key in `.env` names a user; there are no accounts or sessions,

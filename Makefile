@@ -7,7 +7,7 @@ RUN ?=
 .PHONY: run extract metrics corpus chunks retrieval redline judge scores calibrate \
 	check check-retrieval check-generation check-fresh check-agent check-guardrails guardrails \
 	evals agent chat agent-evals review \
-	notes candidates promote mcp api worker bench bench-table test lint
+	notes candidates promote mcp api worker bench load bench-table test lint
 
 run: extract metrics
 
@@ -108,6 +108,13 @@ worker:
 bench:
 	uv run python scripts/benchmark.py --name $(NAME) --note "$(NOTE)" --cold \
 		$(if $(REDIS),--redis $(REDIS))
+
+# Requests at once through the running API and its worker (scaling): the first 8
+# questions and the 3 checks of the benchmark, one after another, then all at once;
+# about $0.09. BENCH_KEY=... make load NAME=first [REDIS=...] [WORKERS=2]
+load:
+	uv run python scripts/load_test.py --name $(NAME) --note "$(NOTE)" \
+		$(if $(REDIS),--redis $(REDIS)) $(if $(WORKERS),--workers $(WORKERS))
 
 # The before and after table of the benchmark runs (results/bench/README.md), no model.
 bench-table:
