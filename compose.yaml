@@ -79,6 +79,39 @@ services:
     # the agent may take, so that a stop does not cut a check halfway.
     stop_grace_period: 250s
 
+  # docker compose --profile monitoring up: a Prometheus with the alert of
+  # monitoring/alerts.yml, an Alertmanager, and a receiver that logs what it is sent
+  # (docker compose logs receiver). Not started without the profile. For the demo
+  # page's Alerts block set PROMETHEUS_URL=http://prometheus:9090 in .env.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on: [api, alertmanager]
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    depends_on: [receiver]
+    restart: unless-stopped
+
+  receiver:
+    image: lease-redflag-detector:local
+    profiles: [monitoring]
+    command: ["python", "/monitoring/receiver.py"]
+    volumes:
+      - ./monitoring/receiver.py:/monitoring/receiver.py:ro
+    restart: unless-stopped
+
 volumes:
   redis-data:
   agent-data:

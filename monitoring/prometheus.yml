@@ -1,0 +1,19 @@
+# The Prometheus of `docker compose --profile monitoring up`: it reads the API's
+# /metrics (the workers' snapshots included) and sends what alerts.yml fires to the
+# Alertmanager next to it. Kept short so that an outage shows within minutes.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml # relative to this file
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: lease-redflag
+    static_configs:
+      - targets: ["api:8000"]

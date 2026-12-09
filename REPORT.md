@@ -1191,7 +1191,7 @@ Five pull requests (#28–#32), on the code of stage 3 (`agent-haiku-v4`, Claude
 | 3 | trace ids, JSON logs, `/metrics`; the alert `ClaudeErrorsHigh` and its runbook; qwen3:8b through Ollama when Claude fails; traces kept 7 days | promtool tests of the alert; a check traced end to end; two questions with Claude unreachable |
 | 4 | dated cache prices in the cost; a benchmark through the API; the prompt cache; parallel tool calls | the benchmark before and after, two runs each; the task set ×3 and a fresh stage 2 run on the new configs |
 | 5 | a demo page and `/stats`; this report | the page clicked through in headless Chrome |
-| after the pitch | the alerts of a Prometheus on the demo page; a load test and a Scaling section; the README's problem, quick start and limitations; from three reviews: made-up test data instead of real contact details, keys of 16 characters at least, the whole clause and wording in the confirmation, the share of "I don't know" as metrics | 424 tests; the load test; the demo page in the container; the new metrics on the saved traces |
+| after the pitch | the alerts of a Prometheus on the demo page; a load test and a Scaling section; the README's problem, quick start and limitations; from three reviews: made-up test data instead of real contact details, keys of 16 characters at least, the whole clause and wording in the confirmation, the share of "I don't know" as metrics; a Prometheus, an Alertmanager and a logging receiver in compose (`--profile monitoring`) | the tests; the load test; the demo page in the container; the new metrics on the saved traces; the alert fired on the stack; the task set once more on the final code |
 
 ## Results
 
@@ -1242,6 +1242,20 @@ evals of stages 2 and 3 passed on them: the task set ×3 gave 53, 52 and 53 of 5
 ($3.60–3.71 per 1000 tasks against $4.65–4.88), and a fresh stage 2 run gave verdict
 0.92, risk 0.88, every source cited. The benchmark's cache was always warm, and the
 tails move between runs (errors 3 and 4).
+
+**The code handed in** (`results/agent/runs/2026-12-09_final-after-reviews`, $0.191):
+after the reviews changed the confirmation and the keys, the task set ran once more
+on the final code: 51 of 53, tool choice 1.00, no action without the lawyer's yes. Both
+failures were the checks': x08 answered rightly that the sum is "не визначена", which
+the check's "не визнача" misses, and in f21 the agent searched twice in one step, so
+the failing search was tried twice in each call, not three times in one. The run is
+in the CI's list, the checks not widened after it (`evals/thresholds.toml`).
+
+**The alert, fired** ([results/monitoring/2026-12-09_alert-fired](results/monitoring/2026-12-09_alert-fired/README.md)):
+on the compose stack with the monitoring profile and a refused key of Claude (401, no
+cost), a question every 20 s: `ClaudeErrorsHigh` pending after 126 s, firing at 434 s,
+logged by the receiver about 20 s later, resolved at 739 s, 139 s after the questions
+stopped. $0.
 
 **Requests at once** ([results/load/2026-12-09_one-worker](results/load/2026-12-09_one-worker/report.md);
 added after the pitch, where scaling was asked about): one API process and one worker,
@@ -1364,7 +1378,8 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
   Batches API as a choice per check, if the lawyer can wait for it.
 - **The container:** the reranker on the CPU doubles a check there; rerank fewer
   candidates, a smaller reranker, or a GPU host.
-- **Someone to receive the alert:** a Prometheus and an Alertmanager on a server.
+- **Someone to receive the alert:** the Prometheus and Alertmanager of compose's
+  monitoring profile on a server, with e-mail or Slack instead of the logging webhook.
 - **Where the load stops:** 10 checks and more at once, then two workers, to find
   which limit is met first.
 - **Upload a lease:** the service checks only the leases of its registry; an upload
@@ -1377,8 +1392,9 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
 - **One machine.** Every run is on one Mac; the container was measured once. The load
   went up to 8 questions or 3 checks at once, with one worker; past that, and the
   limits of the model provider, are reasoned from the code, not measured.
-- **No Prometheus.** The alert is tested on made-up histories, never fired by a real
-  server; `/metrics` was read by hand.
+- **One firing of the alert.** Besides the made-up histories of `promtool`, the alert
+  fired once, on the compose stack of this Mac, with a refused key of Claude; an outage
+  of Claude itself was not tried, and the receiver logs, it pages no one.
 - **Static keys.** A key in `.env` names a user; there are no accounts or sessions,
   and the queue, the notes and the actions waiting are local SQLite files.
 - **A warm benchmark, two runs.** The cost is that of requests back to back; the

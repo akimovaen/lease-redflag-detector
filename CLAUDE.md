@@ -35,7 +35,9 @@ REFLECTION.md.
   and `/stats` call none either; what is asked on the page costs as through the API.
   The local model for when Claude is down needs `ollama serve` only for a live run;
   the tests use fakes. The alert's test is `promtool test rules
-  monitoring/alerts_test.yml` (CI: `monitoring.yml`).
+  monitoring/alerts_test.yml` (CI: `monitoring.yml`); `docker compose --profile
+  monitoring up` adds a Prometheus, an Alertmanager and a receiver that logs the
+  alerts (`docker compose logs receiver`), no model call of their own.
 - Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for local runs that load Hugging Face models.
 - Start Ollama only for a local run that needs it, and stop it afterwards.
 

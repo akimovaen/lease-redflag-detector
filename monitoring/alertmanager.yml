@@ -1,0 +1,15 @@
+# The Alertmanager of `docker compose --profile monitoring up`. Its one receiver is a
+# webhook that writes each alert to its log (receiver.py): in a deployment the same
+# route would go to the person on duty for the service, by e-mail or Slack.
+route:
+  receiver: on-duty
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+
+receivers:
+  - name: on-duty
+    webhook_configs:
+      - url: http://receiver:8080/
+        send_resolved: true

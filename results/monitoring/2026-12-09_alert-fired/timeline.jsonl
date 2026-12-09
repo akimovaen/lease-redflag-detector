@@ -1,0 +1,36 @@
+{"t": 1, "event": "question", "n": 1, "status": 503}
+{"t": 2, "event": "state", "prometheus": [], "receiver": []}
+{"t": 22, "event": "question", "n": 2, "status": 503}
+{"t": 43, "event": "question", "n": 3, "status": 503}
+{"t": 63, "event": "question", "n": 4, "status": 503}
+{"t": 84, "event": "question", "n": 5, "status": 503}
+{"t": 105, "event": "question", "n": 6, "status": 503}
+{"t": 125, "event": "question", "n": 7, "status": 503}
+{"t": 126, "event": "state", "prometheus": [["ClaudeErrorsHigh", "pending"]], "receiver": []}
+{"t": 146, "event": "question", "n": 8, "status": 503}
+{"t": 167, "event": "question", "n": 9, "status": 503}
+{"t": 187, "event": "question", "n": 10, "status": 503}
+{"t": 208, "event": "question", "n": 11, "status": 503}
+{"t": 229, "event": "question", "n": 12, "status": 503}
+{"t": 249, "event": "question", "n": 13, "status": 503}
+{"t": 270, "event": "question", "n": 14, "status": 503}
+{"t": 291, "event": "question", "n": 15, "status": 503}
+{"t": 311, "event": "question", "n": 16, "status": 503}
+{"t": 332, "event": "question", "n": 17, "status": 503}
+{"t": 352, "event": "question", "n": 18, "status": 503}
+{"t": 373, "event": "question", "n": 19, "status": 503}
+{"t": 393, "event": "question", "n": 20, "status": 503}
+{"t": 414, "event": "question", "n": 21, "status": 503}
+{"t": 434, "event": "question", "n": 22, "status": 503}
+{"t": 434, "event": "state", "prometheus": [["ClaudeErrorsHigh", "firing"]], "receiver": []}
+{"t": 455, "event": "question", "n": 23, "status": 503}
+{"t": 455, "event": "state", "prometheus": [["ClaudeErrorsHigh", "firing"]], "receiver": [["firing", "ClaudeErrorsHigh"]]}
+{"t": 475, "event": "question", "n": 24, "status": 503}
+{"t": 495, "event": "question", "n": 25, "status": 503}
+{"t": 516, "event": "question", "n": 26, "status": 503}
+{"t": 536, "event": "question", "n": 27, "status": 503}
+{"t": 557, "event": "question", "n": 28, "status": 503}
+{"t": 577, "event": "question", "n": 29, "status": 503}
+{"t": 598, "event": "question", "n": 30, "status": 503}
+{"t": 739, "event": "state", "prometheus": [], "receiver": [["firing", "ClaudeErrorsHigh"], ["resolved", "ClaudeErrorsHigh"]]}
+{"t": 739, "event": "end"}

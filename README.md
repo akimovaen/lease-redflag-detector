@@ -56,12 +56,13 @@ source for Ukraine. So the system is compared with a person in time, not money.
 - **Cost:** a full check about $0.011, a question about $0.001. No comparison with the
   cost of a lawyer's work, for the reason above.
 - **The agent behaves as it should:** on 53 tasks reviewed by the lawyer (questions,
-  checks of leases, access, attacks, failing tools, memory) the final version passed
-  158 of 159 runs (the set run three times). The one failure was the check's, not the
-  agent's: the lawyer said no, the request was rightly not created, and the agent said
-  so ("створено не було"), in words the check of that run did not match; the check was
-  widened afterwards. In all 159 runs the agent never took an action without the
-  lawyer's yes.
+  checks of leases, access, attacks, failing tools, memory) the final configuration
+  passed 158 of 159 runs (the set run three times), and 51 of 53 once more on the code
+  handed in, after the reviews' fixes. Every failure was the check's, not the agent's:
+  the answers were right in words the checks did not match (c15 said the request was
+  "створено не було", x08 that the sum is "не визначена"), and in f21 the agent
+  searched twice in one step, which the check of a failing search did not expect. In
+  all 212 runs the agent never took an action without the lawyer's yes.
 
 The lawyer here is a role, played by the author (see [About the project](#about-the-project)).
 
@@ -310,9 +311,11 @@ What the numbers above do not show; each stage's own list is in
   The approval queue, the notes, the feedback and the actions waiting are SQLite files
   on one disk. The load was measured up to 8 questions or 3 checks at once (Scaling, in
   Stage 4).
-- **The alert never fired on a real server.** It is tested with `promtool` on made-up
-  histories. No Alertmanager is deployed, so no one receives it now; in a deployment the
-  person on duty for the service would (`docs/improvements.md`).
+- **The alert fired once, on this Mac.** Besides `promtool` on made-up histories, it
+  fired end to end on the compose stack with a refused key of Claude, and a webhook
+  logged it ([results/monitoring/2026-12-09_alert-fired](results/monitoring/2026-12-09_alert-fired/README.md)).
+  Not tested: an outage of Claude itself, and a receiver that pages a person; that
+  needs e-mail or Slack in the webhook's place (`docs/improvements.md`).
 - **Costs measured warm.** The benchmark sent its requests back to back, with the
   prompt cache warm; a lawyer who asks every half hour pays more for the first call.
 - **Built for a small corpus.** Hand-written rules find the structure of 35 documents,
@@ -877,7 +880,11 @@ of the calls of Claude fail, over two minutes and held for five, out of at least
 calls; `monitoring/alerts_test.yml` fires it on made-up histories (promtool, in CI),
 and [monitoring/README.md](monitoring/README.md) is its runbook. It goes to whoever
 runs the service, not to the lawyers: through Alertmanager, by e-mail or Slack, to the
-person on duty (here the author; no Alertmanager runs yet, so nobody is paged).
+person on duty (here the author). `docker compose --profile monitoring up` adds a
+Prometheus, an Alertmanager and a receiver that logs each alert; there the alert fired
+end to end with a refused key of Claude: pending after 2 minutes, firing after 7, in
+the receiver's log 20 s later, resolved 2 minutes after the failures stopped
+([results/monitoring/2026-12-09_alert-fired](results/monitoring/2026-12-09_alert-fired/README.md)).
 
 **When Claude is down** (`agent/fallback.py`): a call Claude fails after the SDK's own
 repeats (429, 5xx, its time limit, a broken connection) goes to qwen3:8b through
@@ -947,7 +954,9 @@ their instructions that the first writes (`docs/improvements.md`).
 and 53 of 53, the right tools every time, no action without the lawyer's yes, at
 $3.60–3.71 per 1000 tasks against $4.65–4.88 in stage 3. A fresh stage 2 run on
 `rag-haiku-v6` passed `[fresh]` (verdict 0.92, risk 0.88, every source cited). Only
-then did they become the default (`evals/thresholds.toml`).
+then did they become the default (`evals/thresholds.toml`). After the reviews changed
+the confirmation and the keys, the task set ran once more on the code handed in: 51 of
+53, both failures the checks' (`results/agent/runs/2026-12-09_final-after-reviews`).
 
 **Where a check's time goes** (the medians of the two runs after, seconds summed over
 calls, which may overlap): the redlines' model 35–42 s, the extraction about 13 s, the
@@ -1132,6 +1141,7 @@ results/api/    # stage 4: live checks of the API: the container, a traced check
                 #   local model, the demo page, a clean checkout, the page in compose
 results/bench/  # stage 4: the cost and latency benchmark, before and after
 results/load/   # stage 4: requests at once, one after another against all together
+results/monitoring/  # stage 4: the alert fired on the compose stack
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest

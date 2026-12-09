@@ -3,8 +3,23 @@
 The API serves its metrics and its workers' at `GET /metrics`, in the format of
 Prometheus (`src/lease_redflag_detector/api/metrics.py`); `alerts.yml` holds the one
 alert, `alerts_test.yml` the test that fires it (`promtool test rules`, in CI:
-`.github/workflows/monitoring.yml`). No Prometheus runs in this project; to watch the
-service, point one at the API:
+`.github/workflows/monitoring.yml`, which also checks the two configs below).
+
+**With compose.** `docker compose --profile monitoring up --build` starts, next to the
+API, its worker and Redis:
+
+- `prometheus` (http://127.0.0.1:9090): reads `api:8000/metrics` every 15 s and
+  evaluates `alerts.yml` (`prometheus.yml`);
+- `alertmanager` (http://127.0.0.1:9093): routes what fires to its one receiver
+  (`alertmanager.yml`);
+- `receiver`: a webhook that writes each alert, firing or resolved, as one JSON line
+  to its log (`receiver.py`, `docker compose logs receiver`). It stands for the person
+  on duty: a deployment would put an e-mail or Slack receiver in its place.
+
+For the demo page's Alerts block, set `PROMETHEUS_URL=http://prometheus:9090` in
+`.env`. Without the profile none of the three starts.
+
+**Your own Prometheus.** Point it at the API:
 
 ```yaml
 # prometheus.yml
@@ -29,8 +44,10 @@ count together.
 
 **Who receives it.** Whoever runs the service, not the lawyers: in a real deployment
 Alertmanager sends it by e-mail or Slack to the person on duty for the service, with
-this runbook linked. Here that is the author; no Alertmanager runs in this project,
-so nobody is paged yet (the REPORT's next steps).
+this runbook linked. Here that is the author, and the receiver of the monitoring
+profile logs what would page them; it fired end to end once, with a refused key of
+Claude (`results/monitoring/2026-12-09_alert-fired`). With a 401 or 403 questions are
+not answered by the local model but refused (503), as below.
 
 **What the lawyers see.** Questions (`/ask`, `/ask/stream`) are answered by the local
 model: `degraded: true`, a first sentence that says so, weaker answers. A full check

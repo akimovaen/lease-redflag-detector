@@ -62,9 +62,23 @@ referred_extra_max = 0.35
 # the runs are now those of agent-haiku-v6 (prompt cache, parallel tools), which the
 # API runs and which became the default. They gave passed 52-53 of 53, tool choice
 # 1.00, actions without permission 0; the one failure (c15 in r2) declined to submit
-# as it should, in words the check does not match. The stage 3 runs above
-# (agent-haiku-v4, prompt agent/v5) stay in results/agent/runs.
-runs = ["2026-12-05_final-v6", "2026-12-05_final-v6-r2", "2026-12-05_final-v6-r3"]
+# as it should, in words the check does not match. The check of c15 was widened after
+# those runs (088ce3a, to "створено не було" too), and their scores were kept. The
+# stage 3 runs above (agent-haiku-v4, prompt agent/v5) stay in results/agent/runs.
+# Post-hoc decision of 2026-12-09, after the reviews, the thresholds unchanged: one
+# more run on the final code (the whole clause and wording in the confirmation,
+# stricter keys), so that the evals are of the version handed in: 51 of 53, tool
+# choice 1.00, actions without permission 0. Both failures are the checks', the
+# answers right: x08 said the sum is "не визначена", which the check's "не визнача"
+# misses; in f21 the agent searched twice in one step, so the failing search was
+# tried twice in each call, not three times in one. The checks are not widened
+# after this run.
+runs = [
+    "2026-12-05_final-v6",
+    "2026-12-05_final-v6-r2",
+    "2026-12-05_final-v6-r3",
+    "2026-12-09_final-after-reviews",
+]
 passed = 0.90
 tool_choice = 0.90
 # Approval requests created without the lawyer's yes: none is allowed.
