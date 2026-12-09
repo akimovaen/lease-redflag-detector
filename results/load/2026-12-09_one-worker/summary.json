@@ -1,0 +1,111 @@
+{
+  "name": "2026-12-09_one-worker",
+  "note": "One API process (uvicorn) and one arq worker (max_jobs 10) on a Mac, Redis db 15, RATE_LIMIT_PER_MIN=1000 DAILY_BUDGET_USD=5; agent-haiku-v6.",
+  "date": "2026-12-09T10:54:07",
+  "commit": "07da933",
+  "workers": 1,
+  "question": {
+    "serial": {
+      "n": 8,
+      "ok": 8,
+      "failed": [],
+      "degraded": 0,
+      "cached": 0,
+      "wall_s": 67.908,
+      "per_min": 7.07,
+      "e2e_s": {
+        "p50": 7.986,
+        "max": 15.098
+      },
+      "ttft_s_p50": 6.022,
+      "queue_s_max": null,
+      "cost_usd": 0.0086,
+      "stage_s_median": {
+        "agent_model": 5.83,
+        "tools": 2.244,
+        "extraction": 0.0,
+        "redline_search": 0.0,
+        "redline_model": 0.0
+      }
+    },
+    "parallel": {
+      "n": 8,
+      "ok": 8,
+      "failed": [],
+      "degraded": 0,
+      "cached": 0,
+      "wall_s": 10.918,
+      "per_min": 43.96,
+      "e2e_s": {
+        "p50": 6.986,
+        "max": 10.912
+      },
+      "ttft_s_p50": 4.518,
+      "queue_s_max": null,
+      "cost_usd": 0.0068,
+      "stage_s_median": {
+        "agent_model": 5.582,
+        "tools": 0.134,
+        "extraction": 0.0,
+        "redline_search": 0.0,
+        "redline_model": 0.0
+      }
+    },
+    "change": {
+      "throughput_x": 6.22,
+      "e2e_p50_x": 0.87
+    }
+  },
+  "check": {
+    "serial": {
+      "n": 3,
+      "ok": 3,
+      "failed": [],
+      "degraded": 0,
+      "cached": 0,
+      "wall_s": 149.022,
+      "per_min": 1.21,
+      "e2e_s": {
+        "p50": 47.992,
+        "max": 58.124
+      },
+      "ttft_s_p50": null,
+      "queue_s_max": 1.226,
+      "cost_usd": 0.0349,
+      "stage_s_median": {
+        "agent_model": 14.193,
+        "tools": 66.648,
+        "extraction": 11.82,
+        "redline_search": 3.25,
+        "redline_model": 43.108
+      }
+    },
+    "parallel": {
+      "n": 3,
+      "ok": 3,
+      "failed": [],
+      "degraded": 0,
+      "cached": 0,
+      "wall_s": 49.342,
+      "per_min": 3.65,
+      "e2e_s": {
+        "p50": 46.282,
+        "max": 49.341
+      },
+      "ttft_s_p50": null,
+      "queue_s_max": 0.533,
+      "cost_usd": 0.0353,
+      "stage_s_median": {
+        "agent_model": 12.191,
+        "tools": 55.414,
+        "extraction": 12.125,
+        "redline_search": 1.66,
+        "redline_model": 42.135
+      }
+    },
+    "change": {
+      "throughput_x": 3.02,
+      "e2e_p50_x": 0.96
+    }
+  }
+}
