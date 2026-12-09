@@ -17,14 +17,16 @@ committee and the law, and sends the clauses outside the policy to the committee
 15 hours, depending on the size of the lease and the premises. I found no independent
 study of lease review in particular, so this is a guide, not a measurement:
 
-- a US cost calculator for commercial lease review gives 2–8 hours for a typical lease
-  and 8–20 for a large one
+- a US cost calculator for commercial lease review: 2–8 hours for most leases, 8–20
+  for a lease with a rent of $100,000–500,000 a year
   ([calculator](https://calcbee.pages.dev/calculators/legal/business-law/commercial-lease-review-cost-calculator));
-- one attorney's estimate, 4–6 billable hours
-  ([BiggerPockets](https://biggerpockets.com/forums/52/topics/828474-how-much-to-pay-for-an-attorney-to-review-my-lease-agreement));
-- in the LawGeex study of 2018, 20 lawyers took 92 minutes on average (51 to 156) to
-  review a short NDA
-  ([ABA Journal](https://abajournal.com/news/article/ai_software_is_more_accurate_faster_than_attorneys_when_assessing_ndas)).
+- in the LawGeex study of 2018, 20 lawyers took 92 minutes on average to review five
+  NDAs, the software 26 seconds
+  ([ABA Journal](https://abajournal.com/news/article/ai_software_is_more_accurate_faster_than_attorneys_when_assessing_ndas));
+  a lease is much longer than an NDA.
+
+What an hour of a lawyer costs I do not know: rates vary widely, and I have no reliable
+source for Ukraine. So the system is compared with a person in time, not money.
 
 **Why an LLM, RAG and an agent, not something simpler.**
 
@@ -43,14 +45,21 @@ study of lease review in particular, so this is a guide, not a measurement:
 **How usefulness is measured** (every number from a saved run, details in
 [REPORT.md](REPORT.md)):
 
+- **The red flags are found:** F1 0.80 on a golden set of 10 leases (Claude Haiku,
+  stage 1).
 - **The verdict agrees with the lawyer's:** 0.92 (0.79–0.92 over six runs) on 24 red
   flags; the risk level 0.88.
 - **A source for every claim:** every expected source cited (1.00).
-- **Time and money against hours of a person:** a full check takes about 51 s and costs
-  about $0.011, the extraction of the lease included (about 13 s of it); a question
-  about $0.001.
-- **No action without permission:** the agent passed 158 of 159 tasks and never acted
-  without the lawyer's yes.
+- **Time against hours of a person:** a full check takes about 51 s, the extraction of
+  the lease included (about 13 s of it), against 1.5–15 hours by hand; a question,
+  seconds.
+- **Cost:** a full check about $0.011, a question about $0.001. No comparison with the
+  cost of a lawyer's work, for the reason above.
+- **The agent behaves as it should:** on 53 tasks reviewed by the lawyer (questions,
+  checks of leases, access, attacks, failing tools, memory) the final version passed
+  158 of 159 runs (the set run three times). The one failure: the lawyer said no, the
+  request was rightly not created, but the agent did not say so in its answer. In all
+  159 runs the agent never took an action without the lawyer's yes.
 
 The lawyer here is a role, played by the author (see [About the project](#about-the-project)).
 
@@ -84,10 +93,16 @@ means reading dozens of pages to find a few clauses that actually matter for the
 
 This project builds an AI system that reads a lease and points the reviewer to those clauses:
 
-- **Input:** a commercial lease agreement as a raw document (PDF or scan).
-- **Output:** the key terms of the lease in structured form (for example, parties, premises,
-  dates and rent terms) and a list of red flags, each with the exact clause text it is based on,
-  so every finding can be checked against the source.
+- **Input:** a lease of the landlord's registry, named by its id (`lease_55572`), or a
+  question of the lawyer's of up to 2,000 characters. A lease enters the registry
+  offline: its PDF, a scan without a text layer too, goes through `make corpus` (the
+  text, OCR for a scan, cleaning, pseudonymization). A new lease cannot be uploaded
+  through the API.
+- **Output:** the key terms of the lease in structured form (for example, parties,
+  premises, dates and rent terms) and a list of red flags, each with the exact clause
+  text it is based on, so every finding can be checked against the source; for each red
+  flag a redline with its sources and, after the lawyer's yes, a request to the
+  committee.
 
 Later stages propose a redline for each red flag, citing the landlord's policy, its
 approved clauses and the law, run the whole review through an agent, and serve it as
@@ -285,12 +300,17 @@ What the numbers above do not show; each stage's own list is in
   against that.
 - **A weak fallback.** When Claude is down, qwen3:8b answers questions, marked as
   degraded; both its answers in the live check were wrong. Full checks do not fall back.
+- **No upload of a lease.** The service checks only the leases of its registry (20
+  Prozorro leases); a new lease is added offline with `make corpus`. A question is
+  limited to 2,000 characters, so the text of a lease cannot be pasted into it. What an
+  upload would need is in `docs/improvements.md`.
 - **One machine, static keys.** A key in `.env` names a user; there are no accounts.
   The approval queue, the notes, the feedback and the actions waiting are SQLite files
   on one disk. The load was measured up to 8 questions or 3 checks at once (Scaling, in
   Stage 4).
 - **The alert never fired on a real server.** It is tested with `promtool` on made-up
-  histories, and no one receives it.
+  histories. No Alertmanager is deployed, so no one receives it now; in a deployment the
+  person on duty for the service would (`docs/improvements.md`).
 - **Costs measured warm.** The benchmark sent its requests back to back, with the
   prompt cache warm; a lawyer who asks every half hour pays more for the first call.
 - **Built for a small corpus.** Hand-written rules find the structure of 35 documents,
