@@ -57,9 +57,11 @@ source for Ukraine. So the system is compared with a person in time, not money.
   cost of a lawyer's work, for the reason above.
 - **The agent behaves as it should:** on 53 tasks reviewed by the lawyer (questions,
   checks of leases, access, attacks, failing tools, memory) the final version passed
-  158 of 159 runs (the set run three times). The one failure: the lawyer said no, the
-  request was rightly not created, but the agent did not say so in its answer. In all
-  159 runs the agent never took an action without the lawyer's yes.
+  158 of 159 runs (the set run three times). The one failure was the check's, not the
+  agent's: the lawyer said no, the request was rightly not created, and the agent said
+  so ("створено не було"), in words the check of that run did not match; the check was
+  widened afterwards. In all 159 runs the agent never took an action without the
+  lawyer's yes.
 
 The lawyer here is a role, played by the author (see [About the project](#about-the-project)).
 
@@ -301,9 +303,9 @@ What the numbers above do not show; each stage's own list is in
 - **A weak fallback.** When Claude is down, qwen3:8b answers questions, marked as
   degraded; both its answers in the live check were wrong. Full checks do not fall back.
 - **No upload of a lease.** The service checks only the leases of its registry (20
-  Prozorro leases); a new lease is added offline with `make corpus`. A question is
-  limited to 2,000 characters, so the text of a lease cannot be pasted into it. What an
-  upload would need is in `docs/improvements.md`.
+  leases: 19 from Prozorro, one written for the project); a new lease is added offline
+  with `make corpus`. A question is limited to 2,000 characters, so the text of a lease
+  cannot be pasted into it. What an upload would need is in `docs/improvements.md`.
 - **One machine, static keys.** A key in `.env` names a user; there are no accounts.
   The approval queue, the notes, the feedback and the actions waiting are SQLite files
   on one disk. The load was measured up to 8 questions or 3 checks at once (Scaling, in

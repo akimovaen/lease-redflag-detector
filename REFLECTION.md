@@ -146,7 +146,7 @@ A confident statement is not evidence. What helped were the rules we wrote into 
   I asked, and listed what it found. I chose what to fix. Bigger blocks got a second
   review of the whole block and how it fits with the earlier stages. That's how the
   outdated stage 2 run was found.
-- **Tests.** 391 tests, run together with the linter before every commit and in CI.
+- **Tests.** 424 tests, run together with the linter before every commit and in CI.
   The access protections were checked by mutation: each of the six was switched off in
   turn, to confirm that its bypass test fails without it (step 2.4). A file broken for
   such a check is restored from a copy, never with `git checkout`, which would also

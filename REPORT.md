@@ -1181,8 +1181,8 @@ gives what the runs showed, what went wrong and what it cost.
 
 ## Setup
 
-Five pull requests (#28–#31, and the fifth with this report), on the code of stage 3 (`agent-haiku-v4`, Claude Haiku
-5.5):
+Five pull requests (#28–#32), on the code of stage 3 (`agent-haiku-v4`, Claude Haiku
+5.5), and after the pitch four more (#33–#35 and the one of the reviews' fixes):
 
 | PR | What | Checked by |
 |---|---|---|
@@ -1191,6 +1191,7 @@ Five pull requests (#28–#31, and the fifth with this report), on the code of s
 | 3 | trace ids, JSON logs, `/metrics`; the alert `ClaudeErrorsHigh` and its runbook; qwen3:8b through Ollama when Claude fails; traces kept 7 days | promtool tests of the alert; a check traced end to end; two questions with Claude unreachable |
 | 4 | dated cache prices in the cost; a benchmark through the API; the prompt cache; parallel tool calls | the benchmark before and after, two runs each; the task set ×3 and a fresh stage 2 run on the new configs |
 | 5 | a demo page and `/stats`; this report | the page clicked through in headless Chrome |
+| after the pitch | the alerts of a Prometheus on the demo page; a load test and a Scaling section; the README's problem, quick start and limitations; from three reviews: made-up test data instead of real contact details, keys of 16 characters at least, the whole clause and wording in the confirmation, the share of "I don't know" as metrics | 424 tests; the load test; the demo page in the container; the new metrics on the saved traces |
 
 ## Results
 
@@ -1263,6 +1264,17 @@ a question, two checks and a declined note, clicked through in headless Chrome, 
 the README followed in an empty folder, with no `.env` and nothing in `data/raw/`: the
 tests, `make check`, the compose config and the API with `/demo` worked; two gaps of the
 README were fixed (starting Redis, the first download of the models). No model was called.
+After the pitch the stack was started again with `docker compose up --build` and the
+demo page opened in the container, at no cost
+([results/api/2026-12-09_compose-demo](results/api/2026-12-09_compose-demo/README.md)).
+
+**"I don't know"** ([results/api/2026-12-09_dont-know-metric](results/api/2026-12-09_dont-know-metric/README.md)):
+added after the pitch as `answers_without_source_total`, final answers that searched,
+found nothing and read no lease. On the 397 traces kept on this Mac it counted 20 of
+388 final answers, every one of them an answer that says nothing was found, and missed
+22 more that say so after a search returned fragments beside the point: a lower bound.
+Of 131 redlines in those traces, 53 were referred to the lawyer and 2 not covered by
+the sources.
 
 ## CI
 
@@ -1336,7 +1348,9 @@ About $2.7 of the $5 budget, from the pull requests' descriptions and the saved 
 PR 1 about $0.72 (the task set twice behind the new loop and the API, live checks;
 stage 4 stood at $0.81 after PR 2),
 PR 2 $0.09, PR 3 $0.01, PR 4 about $1.59 (benchmarks $0.95, the acceptance $0.64),
-PR 5 $0.03, and the paid fresh runs of CI about $0.06 each. A question through the API
+PR 5 $0.03, and the paid fresh runs of CI about $0.06 each. After the pitch the load
+test cost $0.0856 (`results/load/2026-12-09_one-worker`), with three more fresh runs of
+CI: about $3.0 of the $5 in all. A question through the API
 costs about $0.001–0.004 and a full check about $0.011 (`agent-haiku-v6`).
 
 ## Next steps
@@ -1353,6 +1367,9 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
 - **Someone to receive the alert:** a Prometheus and an Alertmanager on a server.
 - **Where the load stops:** 10 checks and more at once, then two workers, to find
   which limit is met first.
+- **Upload a lease:** the service checks only the leases of its registry; an upload
+  needs OCR, pseudonymization of names it does not know, access marks set by the
+  uploading user's level and a scan for instructions first.
 - **Guardrails:** a model to find instructions in texts; names of people masked.
 
 ## Limitations
