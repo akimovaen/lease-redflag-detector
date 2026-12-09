@@ -17,6 +17,8 @@ x-app: &app
     CACHE_TTL_S: ${CACHE_TTL_S:-43200}
     TRACE_KEEP_DAYS: ${TRACE_KEEP_DAYS:-7}
     AGENT_CONFIG: ${AGENT_CONFIG:-} # empty: configs/agent-haiku-v6.toml
+    # A Prometheus on this machine is host.docker.internal here; empty: none
+    PROMETHEUS_URL: ${PROMETHEUS_URL:-}
     REDIS_URL: redis://redis:6379/0
     # Ollama runs on this machine, not in a container: on a Mac a container has no
     # GPU. Empty FALLBACK_MODEL in .env turns the local model off.

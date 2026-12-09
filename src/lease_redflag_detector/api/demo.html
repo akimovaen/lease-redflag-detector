@@ -59,6 +59,11 @@
   dt { color: var(--muted); }
   dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .quiet { color: var(--ok); }
+  .alert { border-left: 4px solid var(--warn); }
+  .alert.firing { border-left-color: var(--bad); }
+  .alert .name { font-weight: 600; }
+  .alert.firing .state { color: var(--bad); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -75,29 +80,33 @@
       </section>
 
       <section>
-        <h2>Question</h2>
-        <label for="question">To the agent</label>
-        <textarea id="question" maxlength="2000">Хто погоджує поступки орендарю?</textarea>
-        <div class="row">
-          <button id="ask">Ask</button>
-          <button id="stop" class="plain" disabled>Stop</button>
-        </div>
-        <div id="tools" class="tools"></div>
-        <div id="answer" class="answer"></div>
-        <div id="ask-meta" class="meta"></div>
-      </section>
-
-      <section>
         <h2>Full check</h2>
         <label for="lease">Lease</label>
         <input id="lease" type="text" value="lease_55572">
         <div class="row">
           <label style="margin:0"><input id="submit" type="checkbox"> also submit for the committee's review (waits for your yes)</label>
         </div>
-        <div class="row"><button id="check">Check</button></div>
+        <div class="row">
+          <button id="check">Check</button>
+          <button id="check-clear" class="plain">Clear</button>
+        </div>
         <div id="job" class="status"></div>
         <div id="check-answer" class="answer"></div>
         <div id="check-meta" class="meta"></div>
+      </section>
+
+      <section>
+        <h2>Question</h2>
+        <label for="question">To the agent</label>
+        <textarea id="question" maxlength="2000">Хто погоджує поступки орендарю?</textarea>
+        <div class="row">
+          <button id="ask">Ask</button>
+          <button id="stop" class="plain" disabled>Stop</button>
+          <button id="ask-clear" class="plain">Clear</button>
+        </div>
+        <div id="tools" class="tools"></div>
+        <div id="answer" class="answer"></div>
+        <div id="ask-meta" class="meta"></div>
       </section>
     </div>
 
@@ -106,6 +115,12 @@
         <h2>Waiting for your yes</h2>
         <div class="row"><button id="refresh" class="plain">Refresh</button></div>
         <div id="pending"><p class="status">Nothing yet.</p></div>
+      </section>
+
+      <section>
+        <h2>Alerts</h2>
+        <div id="alerts"><p class="status">…</p></div>
+        <p class="hint">From GET /alerts, every 5 s: what Prometheus holds now.</p>
       </section>
 
       <section>
@@ -126,6 +141,13 @@ function el(tag, text, cls) {
   if (text !== undefined) node.textContent = text;  // text, never HTML
   if (cls) node.className = cls;
   return node;
+}
+
+// A final answer with its **bold** parts in bold: built of text nodes and <strong>,
+// still never parsed as HTML. The streamed text stays plain until it is final.
+function shown(target, text) {
+  const parts = text.split(/\*\*(.+?)\*\*/s);
+  target.replaceChildren(...parts.map((part, i) => (i % 2 ? el("strong", part) : part)));
 }
 
 function headers() {
@@ -159,7 +181,7 @@ async function ask() {
   const question = $("question").value.trim();
   if (!question) return;
   $("answer").textContent = ""; $("tools").replaceChildren(); $("ask-meta").replaceChildren();
-  $("ask").disabled = true; $("stop").disabled = false;
+  $("ask").disabled = $("ask-clear").disabled = true; $("stop").disabled = false;
   controller = new AbortController();
   let step = null;
   try {
@@ -200,7 +222,7 @@ async function ask() {
         } else if (kind === "pending") {
           refresh();
         } else if (kind === "done") {
-          $("answer").textContent = payload.answer;  // the answer as checked, final
+          shown($("answer"), payload.answer);  // the answer as checked, final
           meta($("ask-meta"), payload);
           if (payload.pending && payload.pending.length) refresh();
         } else if (kind === "error") {
@@ -212,7 +234,8 @@ async function ask() {
     if (e.name !== "AbortError") $("answer").append(el("div", String(e), "error"));
     else $("answer").append(el("div", "Stopped.", "status"));
   } finally {
-    $("ask").disabled = false; $("stop").disabled = true; controller = null;
+    $("ask").disabled = $("ask-clear").disabled = false; $("stop").disabled = true;
+    controller = null;
   }
 }
 
@@ -224,7 +247,7 @@ const CHECK_WAIT_S = 600;  // as the benchmark: a job's own limit is 300 s
 async function check() {
   const lease_id = $("lease").value.trim();
   $("check-answer").textContent = ""; $("check-meta").replaceChildren();
-  $("check").disabled = true;
+  $("check").disabled = $("check-clear").disabled = true;
   try {
     const response = await fetch("/checks", {
       method: "POST", headers: headers(),
@@ -257,7 +280,7 @@ async function check() {
     const took = Math.round((Date.now() - began) / 1000);
     if (job.status === "complete" && job.result) {
       $("job").textContent = `Job ${job.id}: complete in about ${took} s`;
-      $("check-answer").textContent = job.result.answer;
+      shown($("check-answer"), job.result.answer);
       meta($("check-meta"), job.result);
       if (job.result.pending && job.result.pending.length) refresh();
     } else {
@@ -266,8 +289,16 @@ async function check() {
   } catch (e) {
     $("job").replaceChildren(el("span", String(e), "error"));
   } finally {
-    $("check").disabled = false;
+    $("check").disabled = $("check-clear").disabled = false;
   }
+}
+
+// Clear empties a request and its answer; it waits while the request runs, which
+// would write the answer back
+function clear(input, ...outputs) {
+  $(input).value = "";
+  for (const id of outputs) $(id).replaceChildren();
+  $(input).focus();
 }
 
 // The actions that wait for the lawyer's yes
@@ -353,13 +384,56 @@ async function stats() {
   } catch (e) { /* the API is restarting: the next read */ }
 }
 
+// The alerts, from /alerts (Prometheus, through the API)
+
+// Not read now is unknown: never the last answer left on screen, which may be "No alerts"
+async function alertsHeld() {
+  let out;
+  try {
+    const response = await fetch("/alerts");
+    if (!response.ok) throw new Error(await failure(response));
+    out = await response.json();
+  } catch (e) {
+    $("alerts").replaceChildren(el("p", `Alerts unavailable: ${e.message || e}`, "status"));
+    return;
+  }
+  if (out.prometheus !== "ok") {
+    $("alerts").replaceChildren(el("p", `Prometheus ${out.prometheus}.`, "status"));
+  } else if (!out.alerts.length) {
+    $("alerts").replaceChildren(el("p", "No alerts.", "quiet"));
+  } else {
+    $("alerts").replaceChildren(...out.alerts.map(alertCard));
+  }
+}
+
+// Prometheus gives nanoseconds, which not every browser parses: milliseconds are kept
+function clock(since) {
+  const time = new Date(since.replace(/(\.\d{3})\d+/, "$1"));
+  return isNaN(time) ? since : time.toLocaleTimeString();
+}
+
+function alertCard(alert) {
+  const box = el("div", undefined, alert.state === "firing" ? "card alert firing" : "card alert");
+  const head = el("div");
+  head.append(el("span", alert.name, "name"), " · ", el("span", alert.state.toUpperCase(), "state"));
+  box.append(head);
+  if (alert.summary) box.append(el("div", alert.summary, "status"));
+  if (alert.description) box.append(el("div", alert.description, "status"));
+  else if (alert.value !== null) box.append(el("div", `value ${alert.value}`, "status"));
+  if (alert.since) box.append(el("div", `since ${clock(alert.since)}`, "status"));
+  return box;
+}
+
 $("ask").onclick = ask;
 $("stop").onclick = () => controller && controller.abort();
 $("check").onclick = check;
+$("ask-clear").onclick = () => clear("question", "tools", "answer", "ask-meta");
+$("check-clear").onclick = () => clear("lease", "job", "check-answer", "check-meta");
 $("refresh").onclick = refresh;
 $("key").onchange = refresh;
 stats();
-setInterval(stats, 5000);
+alertsHeld();
+setInterval(() => { stats(); alertsHeld(); }, 5000);
 </script>
 </body>
 </html>

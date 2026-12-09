@@ -13,6 +13,7 @@
   `/ask` returns;
 - `GET /confirmations`, `POST /confirmations/{id}`: the actions that wait for the
   lawyer, and her answer;
+- `GET /alerts`: the alerts of Prometheus (`api/alerts.py`), for the demo page;
 - `GET /health`.
 
 Who asks is the user of the API key (`X-API-Key`; `API_KEYS` in `.env`, as
@@ -64,6 +65,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import anthropic
+import httpx
 from arq.connections import ArqRedis
 from arq.constants import default_queue_name
 from arq.jobs import Job, JobStatus
@@ -97,7 +99,7 @@ from lease_redflag_detector.agent.tools import ToolError, TransientError
 from lease_redflag_detector.agent.toolset import build_toolbox, search_models
 from lease_redflag_detector.agent.trace import Trace
 from lease_redflag_detector.agent.users import UnknownUser, get_user
-from lease_redflag_detector.api import logs, metrics, retention
+from lease_redflag_detector.api import alerts, logs, metrics, retention
 from lease_redflag_detector.api.limits import (
     AnswerCache,
     Limits,
@@ -155,6 +157,8 @@ class Settings(BaseModel):
     # Days a trace is kept (`api/retention.py`); two at least, since an action waits
     # 48 hours for the lawyer and names its trace.
     trace_keep_days: float = Field(KEEP_DAYS, ge=MIN_KEEP_DAYS)
+    # The Prometheus that scrapes /metrics, whose alerts `/alerts` shows; empty: none.
+    prometheus_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -162,8 +166,9 @@ class Settings(BaseModel):
         and no key may be one of the template's (`ExampleKey`). The limits from
         `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
         local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`,
-        `TRACE_KEEP_DAYS`, and the agent's config from `AGENT_CONFIG` (relative to
-        the project; an earlier one, to measure it again), when set."""
+        `TRACE_KEEP_DAYS`, `PROMETHEUS_URL`, and the agent's config from
+        `AGENT_CONFIG` (relative to the project; an earlier one, to measure it
+        again), when set."""
         load_dotenv(ROOT / ".env")
         keys = {}
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
@@ -182,6 +187,7 @@ class Settings(BaseModel):
             "cache_ttl_s": "CACHE_TTL_S",
             "ollama_host": "OLLAMA_HOST",
             "trace_keep_days": "TRACE_KEEP_DAYS",
+            "prometheus_url": "PROMETHEUS_URL",
         }
         set_ = {f: os.environ[v] for f, v in names.items() if os.environ.get(v)}
         if "FALLBACK_MODEL" in os.environ:  # set and empty turns it off
@@ -741,6 +747,17 @@ def create_app(lifespan=lifespan) -> FastAPI:
     async def summary(services: ServicesDep) -> dict:
         """A few sums of the metrics for the demo page; no key, as `/metrics`."""
         return metrics.stats((await collected(services)).decode())
+
+    @app.get("/alerts")
+    async def held_alerts(
+        settings: Annotated[Settings, Depends(get_settings)],
+        transport: Annotated[
+            httpx.AsyncBaseTransport | None, Depends(alerts.transport)
+        ],
+    ) -> dict:
+        """The alerts pending or firing in Prometheus (`PROMETHEUS_URL`), for the
+        demo page; no key, as `/stats`: an alert holds no user and no key."""
+        return await alerts.read(settings.prometheus_url, transport)
 
     @app.get("/demo", response_class=HTMLResponse)
     async def demo() -> HTMLResponse:

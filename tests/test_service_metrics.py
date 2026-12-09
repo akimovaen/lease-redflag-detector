@@ -359,7 +359,14 @@ def test_stats_and_the_demo_page_need_no_key_and_show_none(tmp_path):
     # one file: nothing loaded from elsewhere, the model's text never as HTML
     for unsafe in ("<script src", "<link", "http://", "https://", "innerHTML"):
         assert unsafe not in page.text
-    for endpoint in ("/ask/stream", "/checks", "/jobs/", "/confirmations", "/stats"):
+    for endpoint in (
+        "/ask/stream",
+        "/checks",
+        "/jobs/",
+        "/confirmations",
+        "/stats",
+        "/alerts",
+    ):
         assert endpoint in page.text
     policy = page.headers["content-security-policy"]
     assert "connect-src 'self'" in policy and "default-src 'none'" in policy
