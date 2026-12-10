@@ -1270,6 +1270,11 @@ rated stricter. The set scores the red flags of the check's extraction and the v
 of its redlines, not what the final answer tells the lawyer: a red flag the answer
 leaves out would not show here. The redlines' reasons (`redlines.jsonl`) were taken
 from the run's traces after it, by the same code the script now runs itself.
+The run was made before its script and set were committed (it records
+`4fff35a+uncommitted`): the API, the agent and its prompts were those of 4fff35a, only
+the scoring script, the expected set and the docs were not yet committed; the script
+was changed after it (the redlines' reasons kept), and on the run's traces it gives the
+same red flags in 12 of 12 checks.
 
 **The alert, fired** ([results/monitoring/2026-12-09_alert-fired](results/monitoring/2026-12-09_alert-fired/README.md)):
 on the compose stack with the monitoring profile and a refused key of Claude (401, no
