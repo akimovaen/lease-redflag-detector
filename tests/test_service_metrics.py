@@ -5,6 +5,7 @@ them before and after what it does.
 """
 
 import asyncio
+import json
 
 import pytest
 from arq.connections import ArqRedis
@@ -311,6 +312,83 @@ def test_the_loop_records_the_status_of_a_model_error():
     assert event["status"] == 529 and event["error"].startswith("APIStatusError")
 
 
+def search(fragments, error_kind=None) -> dict:
+    content = json.dumps({"fragments": [{"text": "x"}] * fragments})
+    return {"kind": "tool", "name": "search_corpus", "error_kind": error_kind,
+            "latency_s": 0.1, "content": content}  # fmt: skip
+
+
+def leases(found) -> dict:
+    content = json.dumps({"leases": [{"lease_id": "lease_1"}] * found})
+    return {"kind": "tool", "name": "find_leases", "error_kind": None,
+            "latency_s": 0.1, "content": content}  # fmt: skip
+
+
+def notes(found) -> dict:
+    content = json.dumps({"notes": [{"id": "N-0001"}] * found})
+    return {"kind": "tool", "name": "recall_notes", "error_kind": None,
+            "latency_s": 0.1, "content": content}  # fmt: skip
+
+
+def read(tool, error_kind=None) -> dict:
+    return {"kind": "tool", "name": tool, "error_kind": error_kind,
+            "latency_s": 0.1, "content": "{}"}  # fmt: skip
+
+
+FINAL = {"kind": "stop", "reason": "final", "latency_s": 1.0}
+
+
+@pytest.mark.parametrize(
+    "events, counted",
+    [
+        ([search(0), search(0), FINAL], 1),  # every search found nothing
+        ([search(0), search(3), FINAL], 0),  # one found a source
+        ([leases(0), leases(0), FINAL], 1),  # no lease of that name in the registry
+        ([search(0), leases(2), FINAL], 0),  # the registry found one
+        ([leases(0), read("get_lease"), FINAL], 0),  # then opened a lease by its id
+        ([search(0), read("draft_redline"), FINAL], 0),  # a redline read the corpus
+        ([search(0), read("get_lease", "not_found"), FINAL], 1),  # the read failed
+        ([notes(0), FINAL], 1),  # no note of the lawyer's on it
+        ([search(0), notes(1), FINAL], 0),  # a note is a source
+        ([FINAL], 0),  # no search: a lease opened by its id, or the notes
+        ([search(0), {**FINAL, "reason": "budget"}], 0),  # not answered in full
+        ([search(0, "timeout"), FINAL], 0),  # a failed search is not "nothing found"
+        # a warning put before an injected document: text, so found
+        ([{**search(0), "content": "WARNING: …\n{}"}, FINAL], 0),
+    ],
+)
+def test_an_answer_whose_every_search_found_nothing_is_counted(events, counted):
+    with Delta("answers_without_source_total") as d:
+        m = TraceMetrics()  # one per trace
+        for event in events:
+            m.observe(event)
+    assert d.value == counted
+
+
+def test_redlines_are_counted_by_outcome():
+    def redline(verdict, needs_decision=False) -> dict:
+        content = json.dumps({"verdict": verdict, "needs_decision": needs_decision})
+        return {"kind": "tool", "name": "draft_redline", "error_kind": None,
+                "latency_s": 1.0, "content": content}  # fmt: skip
+
+    outcomes = ("settled", "referred", "not_covered")
+    deltas = [Delta("redlines_total", outcome=o) for o in outcomes]
+    for d in deltas:
+        d.__enter__()
+    m = TraceMetrics()
+    for event in [
+        redline("concession"),
+        redline("compliant"),
+        redline("concession", needs_decision=True),
+        redline("not_covered", needs_decision=True),  # no answer, before referred
+        {**redline("compliant"), "error_kind": "timeout"},  # failed: not a redline
+    ]:
+        m.observe(event)
+    for d in deltas:
+        d.__exit__()
+    assert [d.value for d in deltas] == [2, 1, 1]
+
+
 def test_stats_sum_the_metrics_of_the_api_and_its_workers():
     worker_text = (
         "# TYPE check_jobs_total counter\n"
@@ -320,18 +398,26 @@ def test_stats_sum_the_metrics_of_the_api_and_its_workers():
         'answers_total{stop_reason="final",cached="no"} 4.0\n'
         "# TYPE cost_usd_total counter\n"
         'cost_usd_total{model="claude-haiku-5-5"} 0.04\n'
+        "# TYPE redlines_total counter\n"
+        'redlines_total{outcome="referred"} 2.0\n'
     )
     before = metrics.stats(exposition({}).decode())
     m = TraceMetrics()
     m.observe({"kind": "request", "model": "claude-s"})
+    m.observe(search(0))
     m.observe({"kind": "stop", "reason": "final", "latency_s": 1.0})
+    m = TraceMetrics()
     m.observe({"kind": "request", "model": "claude-s"})
     m.observe({"kind": "stop", "reason": "budget", "latency_s": 1.0})
     got = metrics.stats(exposition({"w1": worker_text}).decode())
     q, q0 = got["questions"], before["questions"]
     assert q["answered"] - q0["answered"] == 2  # the API's; the worker's are checks
     assert q["not_answered_in_full"] - q0["not_answered_in_full"] == 1
+    assert q["without_source"] - q0["without_source"] == 1
     assert got["checks"]["by_outcome"] == {"complete": 3, "failed": 1}
+    # the worker's redlines, and the API's of the tests before
+    referred = before["redlines"].get("referred", 0)
+    assert got["redlines"]["referred"] - referred == 2
     # the worker's dollars added once; the API's events here cost nothing
     assert got["cost_usd"] - before["cost_usd"] == pytest.approx(0.04, abs=1e-4)
     assert set(got) == {
@@ -339,6 +425,7 @@ def test_stats_sum_the_metrics_of_the_api_and_its_workers():
         "questions",
         "checks",
         "model_calls",
+        "redlines",
         "refused",
         "cost_usd",
         "spent_today_usd",

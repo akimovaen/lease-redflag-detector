@@ -31,11 +31,14 @@ REFLECTION.md.
   are frozen: a change is a post-hoc decision with its run (`evals/thresholds.toml`).
   `make bench` (the running API and worker, `BENCH_KEY` in the environment) costs
   about $0.15-0.25 a run; `make bench-table` calls no model. `make load` (the same
-  set, one after another, then all at once) costs about $0.09. The demo page (`/demo`)
+  set, one after another, then all at once) costs about $0.09; `make check-evals` (4
+  leases x 3 full checks against `evals/check_expected.toml`) about $0.13. The demo page (`/demo`)
   and `/stats` call none either; what is asked on the page costs as through the API.
   The local model for when Claude is down needs `ollama serve` only for a live run;
   the tests use fakes. The alert's test is `promtool test rules
-  monitoring/alerts_test.yml` (CI: `monitoring.yml`).
+  monitoring/alerts_test.yml` (CI: `monitoring.yml`); `docker compose --profile
+  monitoring up` adds a Prometheus, an Alertmanager and a receiver that logs the
+  alerts (`docker compose logs receiver`), no model call of their own.
 - Set `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for local runs that load Hugging Face models.
 - Start Ollama only for a local run that needs it, and stop it afterwards.
 

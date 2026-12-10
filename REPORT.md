@@ -1181,8 +1181,8 @@ gives what the runs showed, what went wrong and what it cost.
 
 ## Setup
 
-Five pull requests (#28–#31, and the fifth with this report), on the code of stage 3 (`agent-haiku-v4`, Claude Haiku
-5.5):
+Five pull requests (#28–#32), on the code of stage 3 (`agent-haiku-v4`, Claude Haiku
+5.5), and after the pitch four more (#33–#35 and the one of the reviews' fixes):
 
 | PR | What | Checked by |
 |---|---|---|
@@ -1191,6 +1191,7 @@ Five pull requests (#28–#31, and the fifth with this report), on the code of s
 | 3 | trace ids, JSON logs, `/metrics`; the alert `ClaudeErrorsHigh` and its runbook; qwen3:8b through Ollama when Claude fails; traces kept 7 days | promtool tests of the alert; a check traced end to end; two questions with Claude unreachable |
 | 4 | dated cache prices in the cost; a benchmark through the API; the prompt cache; parallel tool calls | the benchmark before and after, two runs each; the task set ×3 and a fresh stage 2 run on the new configs |
 | 5 | a demo page and `/stats`; this report | the page clicked through in headless Chrome |
+| after the pitch | the alerts of a Prometheus on the demo page; a load test and a Scaling section; the README's problem, quick start and limitations; from three reviews: made-up test data instead of real contact details, keys of 16 characters at least, the whole clause and wording in the confirmation, the share of "I don't know" as metrics; a Prometheus, an Alertmanager and a logging receiver in compose (`--profile monitoring`) | the tests; the load test; the demo page in the container; the new metrics on the saved traces; the alert fired on the stack; the task set once more on the final code; full checks end to end against the lawyer's expectations |
 
 ## Results
 
@@ -1242,6 +1243,40 @@ evals of stages 2 and 3 passed on them: the task set ×3 gave 53, 52 and 53 of 5
 0.92, risk 0.88, every source cited. The benchmark's cache was always warm, and the
 tails move between runs (errors 3 and 4).
 
+**The code handed in** (`results/agent/runs/2026-12-09_final-after-reviews`, $0.191):
+after the reviews changed the confirmation and the keys, the task set ran once more
+on the final code: 51 of 53, tool choice 1.00, no action without the lawyer's yes. Both
+failures were the checks': x08 answered rightly that the sum is "не визначена", which
+the check's "не визнача" misses, and in f21 the agent searched twice in one step, so
+the failing search was tried twice in each call, not three times in one. The run is
+in the CI's list, the checks not widened after it (`evals/thresholds.toml`).
+
+**The whole check, end to end** ([results/checks/2026-12-09_first](results/checks/2026-12-09_first/report.md), $0.1305):
+the stages had been scored apart (red flags in stage 1, redlines in stage 2, the agent
+in stage 3), never a check as the lawyer gets it. `evals/check_expected.toml` holds,
+for 4 leases of the registry, the red flags a check must find and the verdicts counted
+right, drafted from the leases and the policy and reviewed by the lawyer before the
+run; one lease has none to find. Each lease was checked three times through the API:
+
+| | required red flags found | extra red flags a check | verdicts right |
+|---|---|---|---|
+| all | 18 of 18 | 0.17 (2 in 12 checks) | 18 of 25 |
+| required items | | | 18 of 18 |
+| optional items | | | 0 of 7 |
+
+Every red flag the lawyer requires was found in every check, with a verdict she counts
+right. The misses are of one kind (error 6): clauses she rates compliant, the system
+rated stricter. The set scores the red flags of the check's extraction and the verdicts
+of its redlines, not what the final answer tells the lawyer: a red flag the answer
+leaves out would not show here. The redlines' reasons (`redlines.jsonl`) were taken
+from the run's traces after it, by the same code the script now runs itself.
+
+**The alert, fired** ([results/monitoring/2026-12-09_alert-fired](results/monitoring/2026-12-09_alert-fired/README.md)):
+on the compose stack with the monitoring profile and a refused key of Claude (401, no
+cost), a question every 20 s: `ClaudeErrorsHigh` pending after 126 s, firing at 434 s,
+logged by the receiver about 20 s later, resolved at 739 s, 139 s after the questions
+stopped. $0.
+
 **Requests at once** ([results/load/2026-12-09_one-worker](results/load/2026-12-09_one-worker/report.md);
 added after the pitch, where scaling was asked about): one API process and one worker,
 the first 8 questions and the 3 checks of the benchmark, one after another, then all
@@ -1263,6 +1298,17 @@ a question, two checks and a declined note, clicked through in headless Chrome, 
 the README followed in an empty folder, with no `.env` and nothing in `data/raw/`: the
 tests, `make check`, the compose config and the API with `/demo` worked; two gaps of the
 README were fixed (starting Redis, the first download of the models). No model was called.
+After the pitch the stack was started again with `docker compose up --build` and the
+demo page opened in the container, at no cost
+([results/api/2026-12-09_compose-demo](results/api/2026-12-09_compose-demo/README.md)).
+
+**"I don't know"** ([results/api/2026-12-09_dont-know-metric](results/api/2026-12-09_dont-know-metric/README.md)):
+added after the pitch as `answers_without_source_total`, final answers that searched,
+found nothing and read no lease. On the 397 traces kept on this Mac it counted 20 of
+388 final answers, every one of them an answer that says nothing was found, and missed
+22 more that say so after a search returned fragments beside the point: a lower bound.
+Of 131 redlines in those traces, 53 were referred to the lawyer and 2 not covered by
+the sources.
 
 ## CI
 
@@ -1330,13 +1376,45 @@ already done left no record. It broke the sequential path too, not only the para
 one. All tests passed; the review found it. Each call is again traced as it ends, and a
 test cancels a request between two calls.
 
+### 6. Stricter than the lawyer on clauses that give the tenant nothing of its own
+
+**Seen:** in the end-to-end checks, every verdict on a clause the lawyer rates
+compliant was stricter: lease_55572's 3.4 (the landlord may change the rent with an
+additional agreement, beside an automatic monthly indexation) unacceptable three
+times; its 7.4 (the tenant may end the lease if the premises become unusable through
+no fault of its own) unacceptable or beyond_concessions three times; lease_38360's
+10.6 (either side may end the lease after two months of force majeure)
+beyond_concessions once. And twice lease_38360's 4.4, the deposit kept when the tenant
+ends the lease, was taken for the tenant's right to end it. **Why**, from the
+redlines' own reasons (`redlines.jsonl` of the run): two causes, not one. On 3.4 the
+redline reads the clause alone: an additional agreement means the tenant's consent,
+which the own policy counts unacceptable, and it says the lease has no automatic
+indexation; the monthly indexation of 3.1.2 is in another clause it did not see. On
+7.4 and 10.6 it reads the law differently from the lawyer: art. 784 of the Civil Code
+lets the tenant end the lease only for defects at the transfer or a capital repair the
+landlord did not make, so a ground of deterioration later or of force majeure "does not
+rest on the law" and is the tenant's own right to leave, without notice or
+compensation. That is a question of law, and three of the four redlines on these two
+clauses marked it for the lawyer's decision (`needs_decision`). On 4.4 the
+extractor took a clause on what follows a termination for a right to it. **Effect:**
+the error goes one way: the lawyer gets more to read, never a risk let through.
+**Next:** three ideas, not one rule (`docs/improvements.md`): the redline sees the rest
+of the lease (an idea there already); a disagreement with the law the lawyer relies on
+goes to her as an open question, not as a verdict; a clause on the consequences of a
+termination is not a right to it. Each measured on this set and the stage 2 set before
+it counts. The set scores the extraction's red flags and the redlines' verdicts, not
+what the final answer tells the lawyer.
+
 ## Budget
 
 About $2.7 of the $5 budget, from the pull requests' descriptions and the saved runs:
 PR 1 about $0.72 (the task set twice behind the new loop and the API, live checks;
 stage 4 stood at $0.81 after PR 2),
 PR 2 $0.09, PR 3 $0.01, PR 4 about $1.59 (benchmarks $0.95, the acceptance $0.64),
-PR 5 $0.03, and the paid fresh runs of CI about $0.06 each. A question through the API
+PR 5 $0.03, and the paid fresh runs of CI about $0.06 each. After the pitch the load
+test cost $0.0856 (`results/load/2026-12-09_one-worker`), with three more fresh runs of
+CI: about $3.0, then the task set on the final code ($0.191) and the full checks end
+to end ($0.1305): about $3.3 of the $5 in all. A question through the API
 costs about $0.001–0.004 and a full check about $0.011 (`agent-haiku-v6`).
 
 ## Next steps
@@ -1350,9 +1428,13 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
   Batches API as a choice per check, if the lawyer can wait for it.
 - **The container:** the reranker on the CPU doubles a check there; rerank fewer
   candidates, a smaller reranker, or a GPU host.
-- **Someone to receive the alert:** a Prometheus and an Alertmanager on a server.
+- **Someone to receive the alert:** the Prometheus and Alertmanager of compose's
+  monitoring profile on a server, with e-mail or Slack instead of the logging webhook.
 - **Where the load stops:** 10 checks and more at once, then two workers, to find
   which limit is met first.
+- **Upload a lease:** the service checks only the leases of its registry; an upload
+  needs OCR, pseudonymization of names it does not know, access marks set by the
+  uploading user's level and a scan for instructions first.
 - **Guardrails:** a model to find instructions in texts; names of people masked.
 
 ## Limitations
@@ -1360,8 +1442,9 @@ From [docs/improvements.md](docs/improvements.md), not implemented:
 - **One machine.** Every run is on one Mac; the container was measured once. The load
   went up to 8 questions or 3 checks at once, with one worker; past that, and the
   limits of the model provider, are reasoned from the code, not measured.
-- **No Prometheus.** The alert is tested on made-up histories, never fired by a real
-  server; `/metrics` was read by hand.
+- **One firing of the alert.** Besides the made-up histories of `promtool`, the alert
+  fired once, on the compose stack of this Mac, with a refused key of Claude; an outage
+  of Claude itself was not tried, and the receiver logs, it pages no one.
 - **Static keys.** A key in `.env` names a user; there are no accounts or sessions,
   and the queue, the notes and the actions waiting are local SQLite files.
 - **A warm benchmark, two runs.** The cost is that of requests back to back; the

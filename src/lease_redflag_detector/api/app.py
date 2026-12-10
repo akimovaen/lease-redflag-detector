@@ -137,10 +137,13 @@ JOB_EXPIRES_H = 48  # a job no worker has taken by then is dropped
 # Settings
 
 EXAMPLE_KEY = "change-me"  # the keys of .env.example, public in the repository
+# An empty key would let in a request with no X-API-Key at all; a short one is guessed.
+MIN_KEY_LEN = 16
 
 
-class ExampleKey(ValueError):
-    """A key of API_KEYS is one of the template's."""
+class BadKey(ValueError):
+    """A key of API_KEYS is one of the template's, empty or too short. The message
+    never repeats the key: it would go to a terminal or a log."""
 
 
 class Settings(BaseModel):
@@ -163,7 +166,8 @@ class Settings(BaseModel):
     @classmethod
     def from_env(cls) -> "Settings":
         """`API_KEYS="key:user,key:user"`; every user must be in configs/users.toml,
-        and no key may be one of the template's (`ExampleKey`). The limits from
+        and every key must be the user's own, `MIN_KEY_LEN` characters at least
+        (`BadKey`). The limits from
         `REDIS_URL`, `RATE_LIMIT_PER_MIN`, `DAILY_BUDGET_USD`, `CACHE_TTL_S`, the
         local model from `FALLBACK_MODEL` (empty: none) and `OLLAMA_HOST`,
         `TRACE_KEEP_DAYS`, `PROMETHEUS_URL`, and the agent's config from
@@ -174,10 +178,17 @@ class Settings(BaseModel):
         for pair in filter(None, os.environ.get("API_KEYS", "").split(",")):
             key, _, user = pair.strip().partition(":")
             if key.startswith(EXAMPLE_KEY):
-                raise ExampleKey(
-                    f"the key of {user} is the template's ({key}), which is public; "
-                    "make your own"
+                raise BadKey(
+                    f"the key of {user} is the template's, which is public; make "
+                    "your own"
                 )
+            if len(key) < MIN_KEY_LEN:
+                raise BadKey(
+                    f"the key of {user} has {len(key)} characters; make one of "
+                    f"{MIN_KEY_LEN} or more (e.g. openssl rand -hex 16)"
+                )
+            if key in keys:  # the later user would take it over in silence
+                raise BadKey(f"the key of {user} is also the key of {keys[key]}")
             get_user(user)  # UnknownUser for a user not in configs/users.toml
             keys[key] = user
         names = {
@@ -388,7 +399,8 @@ def current_user(
     settings: Annotated[Settings, Depends(get_settings)],
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> str:
-    user = settings.api_keys.get(x_api_key or "")
+    # No header is refused before the table is read, whatever keys it holds.
+    user = settings.api_keys.get(x_api_key) if x_api_key else None
     if user is None:
         raise HTTPException(401, "A valid X-API-Key header is needed.")
     request.state.user = user  # for the request's log line (`TraceIds`)
@@ -1060,7 +1072,7 @@ def main() -> None:  # pragma: no cover - started by make api
 
     try:
         get_settings()
-    except (UnknownUser, ExampleKey) as e:
+    except (UnknownUser, BadKey) as e:
         raise SystemExit(f"API_KEYS: {e}") from None
     except ValidationError as e:  # TRACE_KEEP_DAYS under two days, a bad number
         raise SystemExit(f"Settings: {e}") from None

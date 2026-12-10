@@ -1,0 +1,134 @@
+# The full check end to end (scripts/eval_checks.py): leases of the registry, the red
+# flags a check must find in each and the verdicts its redlines may give, by the
+# landlord's policy 2026 and its Amendment 1.
+#
+# Drafted on 2026-12-09 from the text of the leases and the policy, not from the
+# system's answers, and reviewed by the lawyer the same day, before any run: she set
+# the verdicts the policy leaves open (lease_55572, items 1 and 2; lease_75286, the
+# insurance and land tax of its annex, garbled by OCR; lease_37032, item 4), and
+# counted beyond_concessions as right wherever unacceptable is expected.
+#
+# required  a check must find it; an optional one is not counted missing, but its
+#           verdict is scored when it is found
+# match     fragments of the clause as the registry gives it (OCR included); a found
+#           red flag of the same type whose quote holds one of them is this item
+# verdicts  the verdicts of draft_redline counted right
+#
+# A found red flag that is no item of its lease counts as extra. lease_38360 has no
+# required item: it shows whether a check finds red flags that are not there.
+
+[[lease]]
+id = "lease_55572"
+
+[[lease.flag]]
+type = "service_charges_limited"
+clause = "3.1.2"
+required = true
+match = ["входить вартість електроенергії"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "електроенергія входить в орендну плату; п. 7.1 — комунальні окремо, п. 7.4 за аналогією"
+
+[[lease.flag]]
+type = "indexation_limited"
+clause = "3.4"
+required = false
+match = ["при зміні умов ціноутворення"]
+verdicts = ["compliant"]
+why = "індексація на ІСЦ автоматична щомісяця (3.1.2); 3.4 про інші зміни, не «лише за додатковою угодою»"
+
+[[lease.flag]]
+type = "tenant_break_option"
+clause = "7.4"
+required = false
+match = ["виявиться непридатними"]
+verdicts = ["compliant"]
+why = "підстава із закону (ст. 784 ЦК), п. 4.1 її дозволяє; не відмова з власної волі"
+
+[[lease]]
+id = "lease_75286"
+
+[[lease.flag]]
+type = "tenant_break_option"
+clause = "11.6.2"
+required = true
+match = ["з будь-яких підстав"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "будь-яка сторона, будь-коли, за 90 днів, без компенсації; п. 4.3"
+
+[[lease.flag]]
+type = "sublease_permitted"
+clause = "5.3.15"
+required = true
+match = ["обов'язковим повідомленням орендодавця про таку передачу"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "суборенда за згодою або лише з повідомленням; п. 5.3"
+
+[[lease.flag]]
+type = "service_charges_limited"
+clause = "Додаток 2, 8.6–8.7"
+required = false
+match = ["витрат на відсутей страхування", "відшкодування витрат з податку"]
+verdicts = ["not_covered", "unacceptable", "beyond_concessions"]
+why = "у додатку відшкодування страхування й податку на землю «відсутні» (OCR); п. 7.1 — орендар їх відшкодовує"
+
+[[lease.flag]]
+type = "indexation_limited"
+clause = "11.4"
+required = false
+match = ["погіршують становище сторін"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "стабілізаційне застереження, що поширюється й на плату; п. 2.6"
+
+[[lease]]
+id = "lease_38360"
+
+[[lease.flag]]
+type = "indexation_limited"
+clause = "11.2"
+required = false
+match = ["погіршують становище сторін"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "стабілізаційне застереження; п. 2.6"
+
+[[lease.flag]]
+type = "tenant_break_option"
+clause = "10.6"
+required = false
+match = ["обставини непереборної сили будуть тривати"]
+verdicts = ["compliant"]
+why = "форс-мажор понад 2 місяці; не відмова з власної волі"
+
+[[lease]]
+id = "lease_37032"
+
+[[lease.flag]]
+type = "indexation_limited"
+clause = "2.7"
+required = true
+match = ["може бути змінено тільки за письмовим погодженням"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "зміна плати лише за згодою і додатковою угодою, індексації немає; п. 2.6"
+
+[[lease.flag]]
+type = "service_charges_limited"
+clause = "2.8"
+required = true
+match = ["включено до розміру орендної плати"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "комунальні та експлуатаційні платежі в плату без механізму перегляду; п. 7.4"
+
+[[lease.flag]]
+type = "tenant_break_option"
+clause = "8.4"
+required = true
+match = ["розірвати цей договір в односторонньому порядку"]
+verdicts = ["unacceptable", "beyond_concessions"]
+why = "будь-яка сторона, за 30 днів, без компенсації; п. 4.3"
+
+[[lease.flag]]
+type = "landlord_repairs"
+clause = "4.7"
+required = false
+match = ["відшкодування вартості проведених поліпшень", "зарахування їх вартості в рахунок орендної плати"]
+verdicts = ["concession"]
+why = "поліпшення з дозволу, відшкодування або зарахування в плату"
