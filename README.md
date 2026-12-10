@@ -2,6 +2,12 @@
 
 AI-powered red flag detection in commercial lease agreements: extraction, RAG, agent, API.
 
+**Contents:** [The problem](#the-problem) · [Quick start](#quick-start) ·
+[What it does](#what-it-does) · [Architecture](#architecture) · [Results](#results) ·
+[Limitations](#limitations) · stages in detail: [2 RAG](#stage-2-rag),
+[3 agent](#stage-3-agent), [4 service](#stage-4-service) · [Data](#data) ·
+[Project structure](#project-structure) · [Setup](#setup)
+
 ## The problem
 
 **The user.** The lawyer of a landlord, a private company that lets offices and retail
