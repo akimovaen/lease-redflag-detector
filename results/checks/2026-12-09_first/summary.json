@@ -1,0 +1,59 @@
+{
+  "name": "2026-12-09_first",
+  "note": "agent-haiku-v6 on the code after the reviews; the set reviewed by the lawyer on 2026-12-09; API and one worker on a Mac, Redis db 15.",
+  "date": "2026-12-09T15:48:58",
+  "commit": "4fff35a+uncommitted",
+  "repeat": 3,
+  "all": {
+    "checks": 12,
+    "failed": 0,
+    "required_found": "18 of 18",
+    "recall": 1.0,
+    "extra_per_check": 0.17,
+    "verdicts_right": "18 of 25",
+    "verdict_agreement": 0.72,
+    "cost_usd": 0.1305
+  },
+  "by_lease": {
+    "lease_55572": {
+      "checks": 3,
+      "failed": 0,
+      "required_found": "3 of 3",
+      "recall": 1.0,
+      "extra_per_check": 0,
+      "verdicts_right": "3 of 9",
+      "verdict_agreement": 0.333,
+      "cost_usd": 0.0381
+    },
+    "lease_75286": {
+      "checks": 3,
+      "failed": 0,
+      "required_found": "6 of 6",
+      "recall": 1.0,
+      "extra_per_check": 0,
+      "verdicts_right": "6 of 6",
+      "verdict_agreement": 1.0,
+      "cost_usd": 0.0305
+    },
+    "lease_38360": {
+      "checks": 3,
+      "failed": 0,
+      "required_found": "0 of 0",
+      "recall": null,
+      "extra_per_check": 0.67,
+      "verdicts_right": "0 of 1",
+      "verdict_agreement": 0.0,
+      "cost_usd": 0.0272
+    },
+    "lease_37032": {
+      "checks": 3,
+      "failed": 0,
+      "required_found": "9 of 9",
+      "recall": 1.0,
+      "extra_per_check": 0,
+      "verdicts_right": "9 of 9",
+      "verdict_agreement": 1.0,
+      "cost_usd": 0.0348
+    }
+  }
+}

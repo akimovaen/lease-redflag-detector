@@ -55,6 +55,12 @@ source for Ukraine. So the system is compared with a person in time, not money.
   seconds.
 - **Cost:** a full check about $0.011, a question about $0.001. No comparison with the
   cost of a lawyer's work, for the reason above.
+- **The whole check, end to end:** on 4 leases of the registry, each checked three
+  times through the API against the red flags and verdicts the lawyer expects, every
+  required red flag was found (18 of 18) with a right verdict; 2 extra red flags in 12
+  checks; on the clauses the lawyer rates compliant the system was stricter (0 of 7)
+  ([results/checks/2026-12-09_first](results/checks/2026-12-09_first/report.md)).
+  Scored on the red flags and verdicts of the check, not on its final answer.
 - **The agent behaves as it should:** on 53 tasks reviewed by the lawyer (questions,
   checks of leases, access, attacks, failing tools, memory) the final configuration
   passed 158 of 159 runs (the set run three times), and 51 of 53 once more on the code
@@ -289,8 +295,9 @@ What the numbers above do not show; each stage's own list is in
 
 - **The lawyer is a role.** The task sets, the expected answers and the grades are the
   author's, playing the landlord's lawyer, not those of an independent lawyer.
-- **Small eval sets.** 10 golden leases, 24 red flags, 53 agent tasks: a difference of a
-  few hundredths, or of a task or two, is within the noise between runs.
+- **Small eval sets.** 10 golden leases, 24 red flags, 53 agent tasks, 4 leases checked
+  end to end: a difference of a few hundredths, or of a task or two, is within the
+  noise between runs.
 - **The model decides where the sources do not.** It names the gap and still gives a
   verdict; the code marks such answers for the lawyer's decision instead.
 - **A fictional landlord.** The policy, the clause library, the minutes, the users and
@@ -1142,6 +1149,7 @@ results/api/    # stage 4: live checks of the API: the container, a traced check
 results/bench/  # stage 4: the cost and latency benchmark, before and after
 results/load/   # stage 4: requests at once, one after another against all together
 results/monitoring/  # stage 4: the alert fired on the compose stack
+results/checks/ # stage 4: full checks end to end against the lawyer's expectations
 results/guardrails/  # stage 4: the guardrails on saved texts, the review set
 data/texts/     # stage 1 evaluation texts and their manifest
 data/corpus/    # stage 2 RAG corpus: sources, documents, chunks, manifest
@@ -1185,6 +1193,7 @@ One command per stage, each on its production config:
 | 3 | `make agent-evals NAME=…` | the agent on its 53 tasks, checked | about $0.19 |
 | 4 | `make guardrails NAME=…` | the rules for instructions and the personal data masks on saved texts | no API calls |
 | 4 | `BENCH_KEY=… make bench NAME=…` | cost and latency through the running API and worker | about $0.15–0.25 |
+| 4 | `BENCH_KEY=… make check-evals NAME=…` | full checks of 4 leases ×3 through the running API and worker, against the lawyer's expectations | about $0.13 |
 | all | `make check` | the search, and the saved runs of stages 2 and 3, against `evals/thresholds.toml` | no API calls; the first run downloads the embedding model (about 1.1 GB) |
 
 Run the extraction for one config and score all runs:

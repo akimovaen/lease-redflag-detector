@@ -7,7 +7,7 @@ RUN ?=
 .PHONY: run extract metrics corpus chunks retrieval redline judge scores calibrate \
 	check check-retrieval check-generation check-fresh check-agent check-guardrails guardrails \
 	evals agent chat agent-evals review \
-	notes candidates promote mcp api worker bench load bench-table test lint
+	notes candidates promote mcp api worker bench load check-evals bench-table test lint
 
 run: extract metrics
 
@@ -115,6 +115,12 @@ bench:
 load:
 	uv run python scripts/load_test.py --name $(NAME) --note "$(NOTE)" \
 		$(if $(REDIS),--redis $(REDIS)) $(if $(WORKERS),--workers $(WORKERS))
+
+# The full check end to end against the lawyer's expectations (evals/check_expected.toml):
+# 4 leases x 3 checks through the running API and worker, about $0.13.
+# BENCH_KEY=<the lawyer's key> make check-evals NAME=first
+check-evals:
+	uv run python scripts/eval_checks.py --name $(NAME) --note "$(NOTE)"
 
 # The before and after table of the benchmark runs (results/bench/README.md), no model.
 bench-table:

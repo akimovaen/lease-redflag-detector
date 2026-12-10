@@ -10,6 +10,8 @@ Statuses: **idea** · **deferred** · **rejected** · **done**.
 
 - **Truncated quotes.** *idea.* The f05 quote breaks off at "у таких випадках:", and the model honestly says the list is unknown. Stage 1 should return the clause to the end of the sentence or the list; otherwise stage 2 judges incomplete text.
 
+- **A disagreement with the law goes to the lawyer as a question, and a consequence of a termination is not a right to it.** *idea.* In the end-to-end checks (`results/checks/2026-12-09_first`, error 6 of the stage 4 report) the system rated stricter than the lawyer every clause she counts compliant, for two causes the redlines give themselves (`redlines.jsonl`). Ending the lease when the premises become unusable through no fault of the tenant, or after force majeure: the redline reads art. 784 of the Civil Code as narrower than she does, so the ground "does not rest on the law" and the clause is the tenant's own right to leave; it gave a verdict, though in three of four redlines it also marked the clause for her decision. A rent change by an additional agreement: it read the clause without the automatic indexation in another clause (the idea *The quote is only a fragment of the lease* below). General rules to try: when the redline's reading of a law differs from the ground the clause names, it says so as an open question for the lawyer instead of a verdict; in the extractor, a clause on what follows a termination (a deposit kept) is not a right to terminate. Measure on `evals/check_expected.toml` and the stage 2 set before it counts; the error now goes one way, more for the lawyer to read.
+
 ## Retrieval
 
 - **Two fused queries per role (clause + description; clause only).** *rejected*, run `2026-11-11_two-queries`: recall 0.91 against 0.95.
